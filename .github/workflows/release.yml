@@ -120,6 +120,16 @@ jobs:
           python -I scripts/e7-fetch-tools.py fetch --env scripts/release-tools.env --out "$(cygpath -m "$RUNNER_TEMP")/tools/bin"
       - name: The .NET runtimes of this image (the dlib wants .NET 10 or later)
         run: dotnet --list-runtimes || echo "no dotnet on PATH"
+      # The signable list (part 1's signer): the five NSIS plugin DLLs the bundler signs, and nothing else; it is
+      # itself a file of the artifact, so tools.sha256 lists it.
+      - name: signable.sha256 (the NSIS plugin DLLs the bundler signs)
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$RUNNER_TEMP")/tools/bin"
+          p=NSIS/Plugins/x86-unicode
+          sha256sum "$p/NSISdl.dll" "$p/StartMenu.dll" "$p/System.dll" "$p/nsDialogs.dll" "$p/additional/nsis_tauri_utils.dll" > signable.sha256
+          test "$(wc -l < signable.sha256)" = 5
+          cat signable.sha256
       - name: tools.sha256 (every file of the artifact but the list)
         id: list
         run: |
@@ -375,6 +385,7 @@ jobs:
           {
             echo "LITEPACK_SIGN_BACKEND=azure"
             echo "LITEPACK_TOOLS_SHA256=$T/tools/tools.sha256"
+            echo "LITEPACK_SIGNABLE_SHA256=$T/tools/signable.sha256"
             echo "LITEPACK_SIGNTOOL=$T/tools/signtool/signtool.exe"
             echo "LITEPACK_SIGN_DLIB=$T/tools/dlib/Azure.CodeSigning.Dlib.dll"
             echo "LITEPACK_SIGN_METADATA=$T/metadata.json"
@@ -394,6 +405,7 @@ jobs:
             done < "$src/unsigned.sha256"
             test "${#files[@]}" = 6
             LITEPACK_UNSIGNED_SHA256="$src/unsigned.sha256" LITEPACK_SIGNED_SHA256="$dst/signed.sha256" \
+              LITEPACK_SIGN_LEDGER="$dst/ledger.tsv" \
               pwsh -NoProfile -File scripts/release-sign.ps1 "${files[@]}"
             # The six signed hashes, before the bundle step adds the plugin copies, the uninstaller and the installer.
             cp "$dst/signed.sha256" "$dst/shipped.sha256"
@@ -423,23 +435,30 @@ jobs:
             log="$T/installers/bundle-$arch.log"
             if [ "$SIGN" = 1 ]; then
               python -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
-                --out "$T/installers/overlay-$arch.json" --sign-script "$(cygpath -m "$PWD")/scripts/e7-sign-trace.ps1"
-              # The signer's bundle window (makensis's output folder) is open for this command only.
-              export LITEPACK_UNSIGNED_SHA256="$T/unsigned-$arch/unsigned.sha256" LITEPACK_SIGNED_SHA256="$bin/signed.sha256" \
-                LITEPACK_BUNDLE_WINDOW="$(cygpath -m "$PWD")/$rel/bundle/nsis"
+                --out "$T/installers/overlay-$arch.json" --sign-script "$(cygpath -m "$PWD")/scripts/release-sign.ps1"
+              # The signer's bundle window, set on this one command only (never through GITHUB_ENV): makensis's
+              # temporary files go to a private TEMP folder, which is the window (the uninstaller is the one file the
+              # signer accepts there), and the installer is accepted at its exact path only.
+              wtmp="$T/bundle-tmp-$arch"; rm -rf "$wtmp"; mkdir -p "$wtmp"
+              installer="$(cygpath -w "$PWD/$rel/bundle/nsis/LitePack_${VERSION}_${arch}-setup.exe")"
+              run_bundle=(env LITEPACK_UNSIGNED_SHA256="$T/unsigned-$arch/unsigned.sha256" LITEPACK_SIGNED_SHA256="$bin/signed.sha256"
+                LITEPACK_SIGN_LEDGER="$bin/ledger.tsv" LITEPACK_BUNDLE_WINDOW="$(cygpath -w "$wtmp")"
+                LITEPACK_BUNDLE_INSTALLER="$installer" TEMP="$(cygpath -w "$wtmp")" TMP="$(cygpath -w "$wtmp")")
               sign_flag=()
             else
               python -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
                 --out "$T/installers/overlay-$arch.json"
+              run_bundle=()
               sign_flag=(--no-sign)
             fi
             # -v: tauri-bundler runs makensis with -V3 and shows its output, so its warnings can be checked (R330).
-            (cd crates/lpk-gui && cargo tauri bundle --ci -v --bundles nsis --target "$triple" --no-binary-patching \
+            (cd crates/lpk-gui && "${run_bundle[@]}" cargo tauri bundle --ci -v --bundles nsis --target "$triple" --no-binary-patching \
               "${sign_flag[@]}" --config "$T/installers/overlay-$arch.json") 2>&1 | tee "$log"
-            unset LITEPACK_UNSIGNED_SHA256 LITEPACK_SIGNED_SHA256 LITEPACK_BUNDLE_WINDOW
+            if [ "$SIGN" = 1 ]; then echo "$arch: private TEMP after the bundle:"; ls -la "$wtmp"; fi
             if grep -nE "Verifying NSIS package|extracting NSIS|Redownloading|Recreating it" "$log"; then echo "the bundler fetched NSIS itself ($log)"; exit 1; fi
             grep -q "Processing script file" "$log" || { echo "$log holds no makensis output"; exit 1; }
             if grep -nE "warning 6000" "$log"; then echo "makensis warning 6000 in $log"; exit 1; fi
+            if grep -n "UninstFinalize command returned" "$log"; then echo "the uninstaller was not signed ($log)"; exit 1; fi
             # The installer's name is the bundler's; exactly one, of this version and architecture.
             mapfile -t found < <(find "$rel/bundle/nsis" -maxdepth 1 -name '*-setup.exe')
             test "${#found[@]}" = 1 || { echo "expected one installer in $rel/bundle/nsis: ${found[*]}"; exit 1; }
@@ -845,14 +864,32 @@ jobs:
           want="$(grep '^REHEARSAL_TEST_ROOT_SHA256=' scripts/release-identity.env | cut -d= -f2- | tr -d '\r')"
           python -I scripts/e7-test-root.py "$T/signed-x64/lpk.exe" --expected "$want" --out "$T/test-root.cer"
           pwsh -NoProfile -Command "Import-Certificate -FilePath '$T/test-root.cer' -CertStoreLocation Cert:\LocalMachine\Root | Format-List Subject, Thumbprint"
-      - name: Every signature verified (signtool verify /pa /v /tw, subject, signed list)
+      # Part 1's two checks. reconcile: every signature the signer made is accounted for (both ledgers, intents included,
+      # the installers' and the uninstallers' post-hashes equal to what is in the release assets). The verifier: every PE
+      # of every asset on the signed list, signtool /pa /v /tw /all, one signature, the pinned identity of the mode
+      # (scripts/signing-identity-rehearsal.json here: subject, issuer and EKU, none left unpinned), no hidden archive.
+      - name: Signatures reconciled with the ledgers, and every signature verified
         if: env.SIGN == '1'
         run: |
           set -euo pipefail
           python -I scripts/e7-verify-signatures.py --self-test
-          cn="$(grep '^REHEARSAL_CN=' scripts/release-identity.env | cut -d= -f2- | tr -d '\r')"
           cat "$T/signed-x64/signed.sha256" "$T/signed-arm64/signed.sha256" > "$T/signed-all.sha256"
-          python -I scripts/e7-verify-signatures.py "$T/assets" --signed "$T/signed-all.sha256" --subject "$cn" \
+          args=()
+          for arch in x64 arm64; do
+            out="$T/unp-$arch"
+            "$SZ" x -y -o"$out" "$T/assets/LitePack_${VERSION}_${arch}-setup.exe" > /dev/null
+            mapfile -t u < <(find "$out" -maxdepth 1 -iname uninstall.exe)
+            test "${#u[@]}" = 1 || { echo "$arch: expected one uninstall.exe in the installer: ${u[*]}"; exit 1; }
+            h="$(sha256sum "${u[0]}" | cut -d ' ' -f 1)"
+            echo "$arch: uninstall.exe extracted by 7-Zip: SHA-256 $h"
+            grep -E "^[0-9a-f]{64}[[:space:]]" "$T/signed-$arch/ledger.tsv" | grep -i "uninstaller" | cut -c1-200 || true
+            args+=(--ledger "$arch=$T/signed-$arch/ledger.tsv" --asset "$arch=$T/assets/LitePack_${VERSION}_${arch}-setup.exe" --uninstaller "$arch=$h")
+          done
+          python -I scripts/e7-verify-signatures.py reconcile --signed "$T/signed-all.sha256" \
+            --inputs "$T/unsigned-x64/unsigned.sha256" --inputs "$T/unsigned-arm64/unsigned.sha256" \
+            --inputs "$T/tools/signable.sha256" "${args[@]}"
+          python -I scripts/e7-verify-signatures.py "$T/assets" --signed "$T/signed-all.sha256" \
+            --identity scripts/signing-identity-rehearsal.json \
             --version "$VERSION" --signtool "$T/tools/signtool/signtool.exe" --sevenzip "$SZ"
       # Also prints 7-Zip's full listing of each installer, so the classes can be read against it.
       - name: Every PE inside the artefacts, classified
