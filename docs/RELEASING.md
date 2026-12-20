@@ -545,6 +545,45 @@ cases of the acceptance (listed signed, unlisted refused, already signed untouch
 the verifier on good, unsigned, untimestamped, untrusted and wrong-subject sets, inside a zip). No secret, no
 download, no `release` or `rehearsal` environment.
 
-**What part 2 adds:** the pinned Artifact Signing dlib and `signtool` from NuGet, in `tools.sha256`; `azure/login` over
-OIDC in `package`, behind the `release` and `rehearsal` environments; `release-sign.ps1` as Tauri's `signCommand`
-and for `package`'s own step; the verifier in `assemble` and, for the installed files, in `verify`.
+### The signing mode (E7-3 part 2a)
+
+**Which run signs.** `release.yml` signs on a `workflow_dispatch` run, in the `rehearsal` GitHub environment: its
+`package` job has `environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}`. A
+`pull_request` or `push` run evaluates the expression to an empty string, which gives a job with no environment and no
+deployment (shown by the probe job of run 50588087009 on 2026-12-20), and stays unsigned as before. The `rehearsal`
+environment's secrets (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ARTIFACT_SIGNING_ENDPOINT`,
+`ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`) point at the Public Trust Test profile; only `package` has
+`id-token: write`, and `scripts/e7-preflight.py workflow` rejects an `environment:`, a `secrets.` reference or an
+`id-token` anywhere else (and any environment but the rehearsal one, any secret outside those six). The `release`
+environment and the `v*` tag trigger are part 2b's.
+
+**The tools** are fetched by the credential-free `tools` job (`scripts/e7-fetch-tools.py`) at the versions and SHA-256
+of `scripts/release-tools.env` (how each was computed is in that file): the NuGet packages
+`Microsoft.ArtifactSigning.Client` (the dlib, `bin/x64`) and `Microsoft.Windows.SDK.BuildTools` (`signtool.exe`,
+`bin/10.0.28000.0/x64`; the dlib needs a signtool newer than the 20348 SDK's), and NSIS 3.13 with `nsis_tauri_utils`
+from the URLs `tauri-bundler` pins, laid out as the folder the bundler caches. Everything is listed in `tools.sha256`.
+`package` checks it against that list and its job output, copies the NSIS folder to `%LOCALAPPDATA%\tauri\NSIS`
+(every file checked again), and the bundle step fails if the bundler's log says it downloaded NSIS; the cache is
+checked again after the bundles. The dlib asks for .NET 10 or later (its `runtimeconfig.json`); the runners' installed
+runtimes are printed by the `tools` and `package` jobs.
+
+**The signing job.** In signing mode `package` prints the OIDC token's `sub` claim and nothing else
+(`scripts/e7-oidc-sub.py`: the claim is what an Entra federated credential is written from, since repositories
+created after 2026-07-15 have a subject with owner and repository IDs), logs in with `azure/login` (OIDC, secrets
+only), writes `metadata.json` under `RUNNER_TEMP` (never printed or uploaded), signs the six PEs of each architecture
+through `scripts/release-sign.ps1 -Backend azure` against `unsigned.sha256`, and bundles with `signCommand` (written
+into the overlay by `scripts/e7-nsis-overlay.py --sign-script`) pointing at the same script, the bundle window open
+on makensis's output folder for that command only. `--no-binary-patching` stays. It uploads `signed-x64` and
+`signed-arm64` (the signed PEs, `shipped.sha256` with their six hashes, and `signed.sha256` with everything the job
+signed) and the installers.
+
+**The checks in `assemble`.** The zips are made from the signed PEs; `scripts/e7-verify-signatures.py` runs over every
+asset with the expected common name of `scripts/release-identity.env` (`REHEARSAL_CN` in a rehearsal). The test
+chain's root is not trusted: `scripts/e7-test-root.py` reads it from a signed file's own certificate table, prints its
+SHA-256, and `assemble` imports it into the runner's machine root store only if that SHA-256 equals
+`REHEARSAL_TEST_ROOT_SHA256` in `release-identity.env`. While that value is empty the step prints the SHA-256 and
+fails, and the controller commits it. `smoke-*` and `verify-*` run the signed assets and do not verify signatures yet
+(they need no root); the installed-file signature checks are part 2b's.
+
+**What part 2b adds:** the `v*` tag trigger and the `release` environment, attestations, the draft release, the
+updater signature, and the signature checks of `verify` on the installed files.

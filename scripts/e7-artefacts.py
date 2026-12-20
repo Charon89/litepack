@@ -3,7 +3,7 @@ installers and the portable and CLI zip of each architecture (names from scripts
 
     python -I scripts/e7-artefacts.py notices <dir> --version <v> --repo <root> [--sevenzip <7z.exe>]
     python -I scripts/e7-artefacts.py pes <dir> --version <v> --unsigned-x64 <dir> --unsigned-arm64 <dir> \\
-        --nsis-parts <file> [--sevenzip <7z.exe>]
+        --nsis-parts <file> [--list-name <file>] [--sevenzip <7z.exe>]
     python -I scripts/e7-artefacts.py nsis-parts <NSIS folder>
     python -I scripts/e7-artefacts.py --self-test [--sevenzip <7z.exe>]
 
@@ -271,9 +271,10 @@ def read_sums(path):
     return out
 
 
-def read_unsigned(folder):
-    """{name: sha256} of a build job's unsigned.sha256 (the six shipped names exactly)."""
-    path = Path(folder) / "unsigned.sha256"
+def read_unsigned(folder, list_name="unsigned.sha256"):
+    """{name: sha256} of a build job's unsigned.sha256 (the six shipped names exactly); in signing mode (E7-3 part 2a)
+    the package job's shipped.sha256, the six signed PEs, read through `--list-name shipped.sha256`."""
+    path = Path(folder) / list_name
     out = {PurePosixPath(p).name: h for h, p in read_sums(path)}
     if sorted(out) != sorted(SHIPPED):
         raise Fail(f"{path} lists {sorted(out)}, expected {sorted(SHIPPED)}")
@@ -581,6 +582,7 @@ def main(argv):
     p.add_argument("--unsigned-x64", required=True)
     p.add_argument("--unsigned-arm64", required=True)
     p.add_argument("--nsis-parts", required=True)
+    p.add_argument("--list-name", default="unsigned.sha256")
     p.add_argument("--sevenzip", dest="sevenzip_sub")
     q = sub.add_parser("nsis-parts")
     q.add_argument("dir")
@@ -597,7 +599,8 @@ def main(argv):
         with tempfile.TemporaryDirectory() as work:
             if a.cmd == "notices":
                 return report(*notices(unpack_all(a.dir, a.version, work, sz), a.repo), "notices")
-            unsigned = {"x64": read_unsigned(a.unsigned_x64), "arm64": read_unsigned(a.unsigned_arm64)}
+            unsigned = {"x64": read_unsigned(a.unsigned_x64, a.list_name),
+                        "arm64": read_unsigned(a.unsigned_arm64, a.list_name)}
             parts = read_nsis_parts(a.nsis_parts)
             return report(*pes(unpack_all(a.dir, a.version, work, sz), unsigned, parts), "pes")
     except (Fail, OSError) as e:
