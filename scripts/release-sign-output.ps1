@@ -19,11 +19,16 @@ $script:RedactHosts = @()
 $script:Withheld = 0
 
 # Reads the values to redact from the metadata file (never printed). A missing file or key leaves nothing to redact.
-function Initialize-Redaction([string]$metadataPath) {
+# With -Require (the azure backend) it throws unless the three values and the endpoint host were all read: a metadata
+# file that lacks a key, or an endpoint that is not a URL, must not leave the output unredacted.
+function Initialize-Redaction([string]$metadataPath, [switch]$Require) {
     $script:RedactValues = @()
     $script:RedactHosts = @()
     $script:Withheld = 0
-    if (-not $metadataPath -or -not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { return }
+    if (-not $metadataPath -or -not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
+        if ($Require) { throw 'release-sign: no metadata file to take the values to redact from' }
+        return
+    }
     $m = [System.IO.File]::ReadAllText($metadataPath) | ConvertFrom-Json
     $values = @()
     foreach ($k in 'Endpoint', 'CodeSigningAccountName', 'CertificateProfileName') {
@@ -39,6 +44,11 @@ function Initialize-Redaction([string]$metadataPath) {
             if ($h) { $script:RedactHosts = @($h) }
         }
         catch { }
+    }
+    if ($Require -and ($values.Count -ne 3 -or $script:RedactHosts.Count -ne 1)) {
+        $script:RedactValues = @()
+        $script:RedactHosts = @()
+        throw "release-sign: the metadata file gave $($values.Count) of 3 values and $($script:RedactHosts.Count) of 1 host to redact"
     }
 }
 

@@ -435,10 +435,21 @@ $noBlock = @(Remove-SigningMetadata @('"Metadata": null', 'kept'))
 Assert ($noBlock.Count -eq 1 -and $noBlock[0] -eq 'kept') 'a "Metadata" line with no block is dropped alone and does not swallow the lines after it'
 $all = @(Invoke-FilteredSignTool $pwshExe @('-NoProfile', '-File', $fakeDlib, '0') 6>&1)
 Assert ((($all | ForEach-Object { "$_" }) -join "`n") -match 'release-sign: \d+ lines of signtool output withheld') 'signtool output: the number of withheld lines is printed'
+Initialize-Redaction $metaFile -Require
+Assert ($script:RedactValues.Count -eq 3 -and $script:RedactHosts.Count -eq 1) 'redaction -Require: three values and a host are read from a complete metadata file'
+$badMeta = Join-Path $Work 'bad-metadata.json'
+Set-Content -LiteralPath $badMeta -Encoding ascii -Value '{"Endpoint":"https://fake-host.invalid","CertificateProfileName":"fake-profile-value"}'
+$threw = $false
+try { Initialize-Redaction $badMeta -Require } catch { $threw = $true }
+Assert $threw 'redaction -Require: a metadata file that lacks a key fails'
+Set-Content -LiteralPath $badMeta -Encoding ascii -Value '{"Endpoint":"not a url","CodeSigningAccountName":"fake-account-value","CertificateProfileName":"fake-profile-value"}'
+$threw = $false
+try { Initialize-Redaction $badMeta -Require } catch { $threw = $true }
+Assert $threw 'redaction -Require: an endpoint that is not a URL (no host) fails'
 Initialize-Redaction $null
 
 # A block swallowed by a syntax slip must fail the job: the number of checks is a constant.
-$expected = 116
+$expected = 119
 if ($script:count -ne $expected) { throw "FAILED: $script:count checks ran, $expected expected" }
 Write-Host "release-sign self-test: $script:count checks passed"
 exit 0

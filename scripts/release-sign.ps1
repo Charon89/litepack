@@ -219,7 +219,7 @@ if ($Backend -eq 'azure') {
     $SignTool = AbsPath 'signtool' $SignTool
     $Dlib = AbsPath 'dlib' $Dlib
     $Metadata = AbsPath 'metadata' $Metadata
-    Initialize-Redaction $Metadata
+    Initialize-Redaction $Metadata -Require
     foreach ($p in @($SignTool, $Dlib)) {
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "no such tool file: $p" }
         if (-not $tools.Contains((Sha256Of $p))) { Fail "$p is not on the tools list (its SHA-256 is $(Sha256Of $p))" }
