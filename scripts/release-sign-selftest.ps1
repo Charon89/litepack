@@ -381,8 +381,44 @@ Zip $untrustedDir $zipName @($a, $x)
 $r = Verifier $untrustedDir $untrustedList $subject
 Assert ($r.Rc -ne 0 -and $r.Out -match 'untrusted\.exe') 'verifier fails on a PE whose root is not trusted'
 
+# 6. signtool's output without the dlib's metadata block (fake keys and values; the real ones are never used here).
+. (Join-Path $PSScriptRoot 'release-sign-output.ps1')
+$fakeDlib = Join-Path $Work 'fake-dlib-output.ps1'
+Set-Content -LiteralPath $fakeDlib -Encoding ascii -Value @'
+param([int]$Code)
+Write-Output 'The following certificate was selected:'
+Write-Output '    Issuer: fake issuer'
+Write-Output '"Metadata": {'
+Write-Output '    "Endpoint": "https://fake-endpoint-value.invalid",'
+Write-Output '    "CodeSigningAccountName": "fake-account-value",'
+Write-Output '    "Nested": { "x": 1 },'
+Write-Output '    "CertificateProfileName": "fake-profile-value"'
+Write-Output '}'
+Write-Output 'after-block line'
+Write-Output '"Endpoint": "https://fake-endpoint-value-2.invalid"'
+Write-Output 'Successfully signed: fake.exe'
+[Console]::Error.WriteLine('stderr line')
+exit $Code
+'@
+$pwshExe = (Get-Process -Id $PID).Path
+foreach ($code in 0, 3) {
+    $all = @(Invoke-FilteredSignTool $pwshExe @('-NoProfile', '-File', $fakeDlib, [string]$code) 6>&1)
+    $rcGot = $all[-1]
+    $text = (@($all | Select-Object -SkipLast 1) | ForEach-Object { "$_" }) -join "`n"
+    if ($code -eq 0) {
+        Assert ($text -notmatch 'Metadata|Endpoint|CodeSigningAccountName|CertificateProfileName') 'signtool output: no metadata key name is printed'
+        Assert ($text -notmatch 'fake-endpoint-value|fake-account-value|fake-profile-value|Nested') 'signtool output: no metadata value is printed, nested braces included'
+        Assert ($text -match 'fake issuer' -and $text -match 'after-block line' -and $text -match 'Successfully signed' -and $text -match 'stderr line') 'signtool output: every other line, stderr included, is kept'
+        Assert ($rcGot -eq 0) 'signtool output: exit code 0 is kept'
+    }
+    else {
+        Assert ($rcGot -eq 3 -and $text -notmatch 'Endpoint') 'signtool output: a failing exit code is kept and the metadata is still dropped'
+    }
+}
+Assert (@(Remove-SigningMetadata @('a', '"Metadata": {', '"Endpoint": "v"')).Count -eq 1) 'an unterminated metadata block drops the rest of the output'
+
 # A block swallowed by a syntax slip must fail the job: the number of checks is a constant.
-$expected = 104
+$expected = 110
 if ($script:count -ne $expected) { throw "FAILED: $script:count checks ran, $expected expected" }
 Write-Host "release-sign self-test: $script:count checks passed"
 exit 0

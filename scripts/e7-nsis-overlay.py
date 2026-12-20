@@ -1,6 +1,6 @@
 """E7-2 (release.yml's package job): write the NSIS bundle overlay of one architecture.
 
-    python -I scripts/e7-nsis-overlay.py --arch x64|arm64 --bin <dir> --repo <root> --out <json>
+    python -I scripts/e7-nsis-overlay.py --arch x64|arm64 --bin <dir> --repo <root> --out <json> [--sign-script <ps1>]
     python -I scripts/e7-nsis-overlay.py --self-test
 
 The overlay is crates/lpk-gui/tauri.nsis.conf.json (the one ci.yml's `installer` job builds with) with two changes:
@@ -11,6 +11,10 @@ cannot see the template's ${ARCH}, installer-arm64.nsh defines it). Both are lit
 for uniformity (tauri-utils reads a resource source as a glob only when it contains `*`, resources.rs). Every other key, every destination included, is
 unchanged. It fails (exit 1) on a missing source, on a resource key it does not recognise, and when the shell
 DLL's `shell/<version>/` destination is not the workspace version (Cargo.toml's `[workspace.package] version`).
+With `--sign-script` (E7-3 part 2a, signing mode) the overlay also sets `bundle.windows.signCommand` to
+`pwsh -NoProfile -NonInteractive -File <the script, absolute, forward slashes> %1`, so that the bundler signs through
+scripts/release-sign.ps1 (its settings come from LITEPACK_* environment variables). Forward slashes keep the command
+free of the backslash escapes Rust's `{:?}` puts in the uninstaller's `!uninstfinalize` line.
 The standard library only (tomllib: Python 3.11 or later).
 """
 
@@ -36,7 +40,7 @@ def workspace_version(repo):
         return tomllib.load(f)["workspace"]["package"]["version"]
 
 
-def overlay(arch, bin_dir, repo):
+def overlay(arch, bin_dir, repo, sign_script=None):
     """The overlay as a dict; OverlayError names what is wrong."""
     if arch not in HOOKS:
         raise OverlayError(f"unknown architecture {arch!r} (x64 or arm64)")
@@ -70,6 +74,14 @@ def overlay(arch, bin_dir, repo):
         raise OverlayError(f"missing hooks file: {hooks}")
     conf["bundle"]["resources"] = out
     conf["bundle"]["windows"]["nsis"]["installerHooks"] = hooks.as_posix()
+    if sign_script is not None:
+        script = Path(sign_script).resolve()
+        if not script.is_file():
+            raise OverlayError(f"missing signing script: {script}")
+        conf["bundle"]["windows"]["signCommand"] = {
+            "cmd": "pwsh",
+            "args": ["-NoProfile", "-NonInteractive", "-File", script.as_posix(), "%1"],
+        }
     return conf
 
 
@@ -79,6 +91,7 @@ def main(argv):
     p.add_argument("--bin", type=Path)
     p.add_argument("--repo", type=Path)
     p.add_argument("--out", type=Path)
+    p.add_argument("--sign-script", type=Path)
     p.add_argument("--self-test", action="store_true")
     a = p.parse_args(argv)
     if a.self_test:
@@ -86,7 +99,7 @@ def main(argv):
     if not (a.arch and a.bin and a.repo and a.out):
         p.error("--arch, --bin, --repo and --out are required")
     try:
-        conf = overlay(a.arch, a.bin, a.repo)
+        conf = overlay(a.arch, a.bin, a.repo, a.sign_script)
     except OverlayError as e:
         print(f"e7-nsis-overlay: {e}", file=sys.stderr)
         return 1
@@ -171,6 +184,16 @@ def self_test():
         r["../../target/debug/lpk.exe"] = r.pop("../../target/release/lpk.exe")
         repo, bin_dir = layout(conf=moved)
         fails("a PE from another folder", "x64", bin_dir, repo, contains="does not know: ../../target/debug/lpk.exe")
+        repo, bin_dir = layout()
+        script = repo / "sign.ps1"
+        script.write_text("# x\n", encoding="utf-8")
+        c = overlay("x64", bin_dir, repo, script)
+        sc = c["bundle"]["windows"]["signCommand"]
+        check("--sign-script sets signCommand with an absolute forward-slash path and %1",
+              sc["cmd"] == "pwsh" and sc["args"][-1] == "%1" and "\\" not in sc["args"][-2]
+              and Path(sc["args"][-2]).is_absolute() and sc["args"][-2].endswith("sign.ps1"))
+        check("without --sign-script there is no signCommand", "signCommand" not in overlay("x64", bin_dir, repo)["bundle"]["windows"])
+        fails("a missing signing script", "x64", bin_dir, repo, repo / "nope.ps1", contains="missing signing script")
         # The real repository's overlay validates against the real version (the files in --bin are planted).
         _, bin_dir = layout()
         if all((real / f).is_file() for f in REPO_FILES):

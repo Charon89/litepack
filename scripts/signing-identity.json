@@ -1,4 +1,5 @@
 {
+  "_note": "PRODUCTION pins, part 2b. Nothing has been signed with the production profile yet, so the full subject DN, the issuer and the EKU are not known and are not invented here: they are pinned after the first production signing (the production CN alone, PRODUCTION_CN, is in scripts/release-identity.env). While a field is empty the verifier fails on it (the subject always; issuer and EKU unless --allow-unpinned is named). The rehearsal's pins are in scripts/signing-identity-rehearsal.json.",
   "subject": "",
   "issuer": "",
   "eku": ""

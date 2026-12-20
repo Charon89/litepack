@@ -13,7 +13,11 @@ Part 1 of E7-2 signs nothing, so this part never prints `releasable: yes`.
 
 `workflow`: every `uses:` is `owner/repo[/path]@<40 hex>` with the tag in a trailing comment (`# v6.0.0`); the
 top-level `permissions:` is `contents: read` and nothing else (and so is any job's own `permissions:`); no
-`environment:` key, no `secrets.` and no `id-token` on any line, comments included. A small line-based reader, not a
+`environment:` key, no `secrets.` and no `id-token` on any line, comments included, with one exception (E7-3 part 2a):
+the signing job `package` may hold the environment expression
+`${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}` and nothing else (the `release` environment
+is part 2b's), `secrets.` references to the six Azure and Artifact Signing names of SIGNING_SECRETS, and the
+permissions `contents: read` with `id-token: write`; comment lines in that job are not checked for these three. A small line-based reader, not a
 YAML parser (the standard library has none, and the rules are about lines): it reads keys by their indentation and
 does not follow anchors, flow mappings or multi-document files, which release.yml does not use.
 
@@ -31,6 +35,10 @@ PLACEHOLDER_RE = re.compile(r'pub const PLACEHOLDER_KEY: &str = "([^"]*)";')
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<value>[^\s#]+)\s*(?:#\s*(?P<comment>.*))?$")
 PINNED_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 TAG_RE = re.compile(r"^v\d+(?:\.\d+)*\S*$")
+SIGNING_JOB = "package"
+SIGNING_ENVIRONMENT = "environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}"
+SIGNING_SECRETS = {"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "ARTIFACT_SIGNING_ENDPOINT",
+                   "ARTIFACT_SIGNING_ACCOUNT", "ARTIFACT_SIGNING_PROFILE"}
 FORBIDDEN = [
     (re.compile(r"(^|[^A-Za-z0-9_-])environment\s*:"), "an `environment:` key"),
     (re.compile(r"secrets\."), "`secrets.`"),
@@ -87,18 +95,37 @@ def strip_comment(line):
     return line.split(" #", 1)[0].rstrip() if not line.lstrip().startswith("#") else ""
 
 
-def permissions_ok(block_lines):
-    """block_lines: the `permissions:` line and its indented lines. True when the block is `contents: read` only."""
+def permissions_ok(block_lines, signing=False):
+    """block_lines: the `permissions:` line and its indented lines. True when the block is `contents: read` only (the
+    signing job's: `contents: read` and `id-token: write`)."""
     first = strip_comment(block_lines[0][1]).split(":", 1)[1].strip()
     body = [strip_comment(l).strip() for _, l in block_lines[1:]]
     body = [b for b in body if b]
+    if signing:
+        return first == "" and sorted(body) == ["contents: read", "id-token: write"]
     return first == "" and body == ["contents: read"]
+
+
+def job_names(lines):
+    """[job name or None per line] for the keys at two spaces of indentation under `jobs:`."""
+    out, in_jobs, job = [], False, None
+    for line in lines:
+        if line and not line[0].isspace() and not line.startswith("#"):
+            in_jobs = line.split(":", 1)[0].strip() == "jobs"
+            job = None
+        elif in_jobs:
+            m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+            if m:
+                job = m.group(1)
+        out.append(job if in_jobs else None)
+    return out
 
 
 def check_workflow(path):
     errors = []
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     uses = 0
+    jobs = job_names(lines)
     for n, line in enumerate(lines, 1):
         if re.match(r"^\s*(-\s+)?uses:", line):
             uses += 1
@@ -107,9 +134,20 @@ def check_workflow(path):
                 errors.append(f"{path}:{n}: not pinned by a 40-hex commit SHA: {line.strip()}")
             elif not (m.group("comment") and TAG_RE.match(m.group("comment").strip())):
                 errors.append(f"{path}:{n}: no tag in a trailing comment: {line.strip()}")
+        in_signing = jobs[n - 1] == SIGNING_JOB
         for pattern, what in FORBIDDEN:
-            if pattern.search(line):
-                errors.append(f"{path}:{n}: {what}: {line.strip()}")
+            if not pattern.search(line):
+                continue
+            if in_signing and line.lstrip().startswith("#"):
+                continue
+            if in_signing and what.startswith("an `environment:`") and line.strip() == SIGNING_ENVIRONMENT:
+                continue
+            if in_signing and what.startswith("`secrets.`") and all(
+                    x in SIGNING_SECRETS for x in re.findall(r"secrets\.([A-Za-z0-9_]+)", line)):
+                continue
+            if in_signing and what.startswith("`id-token`") and line.strip() == "id-token: write":
+                continue
+            errors.append(f"{path}:{n}: {what}: {line.strip()}")
     blocks = top_level_blocks(lines)
     if "permissions" not in blocks:
         errors.append(f"{path}: no top-level permissions")
@@ -127,11 +165,11 @@ def check_workflow(path):
             if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
                 break
             block.append((k + 1, nxt))
-        if not permissions_ok(block):
+        if not permissions_ok(block, jobs[n - 1] == SIGNING_JOB):
             errors.append(f"{path}:{n}: a permissions block that is not `contents: read` alone")
     if uses == 0:
         errors.append(f"{path}: no `uses:` line (is this a workflow?)")
-    return [f"workflow: {path}: {uses} uses: lines pinned, permissions contents: read, no environment or secrets"], errors
+    return [f"workflow: {path}: {uses} uses: lines pinned, permissions contents: read, environment, secrets and id-token only in the signing job"], errors
 
 
 def run(lines_errors):
@@ -210,6 +248,20 @@ def self_test():
             ("a secret", GOOD.replace("github.sha", "secrets.TOKEN"), "secrets."),
             ("OIDC", GOOD.replace("    permissions:\n      contents: read", "    permissions:\n      contents: read\n      id-token: write"), "id-token"),
         ]
+        sign_job = (
+            "  package:\n    runs-on: ubuntu-24.04\n    environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}\n"
+            "    permissions:\n      contents: read\n      id-token: write\n    steps:\n      - run: echo ok\n"
+            "        env:\n          X: ${{ secrets.AZURE_CLIENT_ID }}\n")
+        check("the signing job as part 2a allows it passes", wf(GOOD + sign_job, "signing") == [])
+        for name, text, expect in [
+            ("the release environment in the signing job", (GOOD + sign_job).replace("'rehearsal'", "'release'"), "environment"),
+            ("another secret in the signing job", (GOOD + sign_job).replace("AZURE_CLIENT_ID", "OTHER"), "secrets."),
+            ("id-token in another job", GOOD + sign_job.replace("package", "other"), "id-token"),
+            ("a signing job without id-token write", (GOOD + sign_job).replace("      id-token: write\n", ""), "permissions block"),
+            ("an extra permission in the signing job", (GOOD + sign_job).replace("id-token: write", "id-token: write\n      packages: write"), "permissions block"),
+        ]:
+            errs = wf(text, name.replace(" ", "-"))
+            check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
         for name, text, expect in cases:
             errs = wf(text, name.replace(" ", "-").replace("'", ""))
             check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
