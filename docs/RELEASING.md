@@ -462,7 +462,10 @@ credential, no OIDC token and no cache. Every action is pinned by its 40-hex com
   never guessed. The windows-11-arm image, a client Windows with Store apps and Firefox, writes more on its own than
   windows-2025 does; each run so far showed a few records of its own (R406: the Start and Search client's WebView2
   data and Firefox's background tasks; R407: the Widgets package's settings hive log). On windows-2025 the Start menu
-  host's settings hive log changed once while the installer added its shortcut (R413, run 50623496774). Windows' device census,
+  host's settings hive log changed once while the installer added its shortcut (R413, run 50623496774), and the
+  image's Firefox ran its default-browser agent during a job, writing under its own `Mozilla` folders and key (R414,
+  run 50648227964; R406 had allowed only its background-task profiles). Explorer's usage record of the GUI keyed by
+  its AppUserModelID is allowed beside the one keyed by its path (R415, CI run 50648249637). Windows' device census,
   which records its scheduled run under `CurrentVersion\Census`, is allowed on both runners (R407). The signing checks and the upgrade from a previous public release are part 2's.
 
 **The assets.** For version `<v>`: `LitePack_<v>_x64-setup.exe` and `LitePack_<v>_arm64-setup.exe` (the bundler's

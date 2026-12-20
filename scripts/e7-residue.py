@@ -215,7 +215,22 @@ WEBEXPERIENCE_SETTINGS = r"%LOCALAPPDATA%\Packages\MicrosoftWindows.Client.WebEx
 # host's settings hive log, first seen changed between the snapshot before the install and the one after the installed
 # GUI, the window in which the installer adds its Start menu shortcut; the only entry not allowed after the uninstall.
 STARTMENU_SETTINGS = r"%LOCALAPPDATA%\Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\Settings"
+# R414 (release.yml run 50648227964's verify-x64, job 156294062388, windows-2025): the runner image's Firefox ran its
+# scheduled default-browser agent (`firefox.exe --backgroundtask`) during the job and wrote its own trees, profiles.ini,
+# crash reports, pending pings and its launcher keys; R406 allowed only the background-task profiles it wrote on
+# windows-11-arm. Mozilla's own folders and key, nothing beside them.
+MOZILLA_ROAMING = r"%APPDATA%\Mozilla"
+MOZILLA_LOCAL = r"%LOCALAPPDATA%\Mozilla"
+MOZILLA_KEY = r"HKCU\Software\Mozilla"
+# R415 (ci.yml run 50648249637's installer job, job 156283672022, windows-2025): Explorer's usage record of the GUI
+# keyed by its AppUserModelID, org.litepack.gui (ROT13 below), beside the one keyed by the program's path that the
+# allow-list already has ({run13}); Explorer keeps these after a program is uninstalled.
+USERASSIST_LITEPACK_AUMID = "bet.yvgrcnpx.thv"
 ALLOW = [
+    # R415.
+    {"kind": "value", "path": USERASSIST_COUNT, "name": USERASSIST_LITEPACK_AUMID,
+     "reason": "Explorer's usage record (UserAssist) of the GUI keyed by its AppUserModelID, org.litepack.gui "
+               "(ROT13), which Explorer keeps after an uninstall as for any program (R415, CI run 50648249637)"},
     # R413.
     {"kind": "file-changed-pattern", "path": STARTMENU_SETTINGS, "name": r"settings\.dat\.LOG[12]",
      "reason": "the Start menu host's own settings hive log, which Windows rewrites when the Start menu changes, "
@@ -235,6 +250,15 @@ ALLOW = [
      "reason": "Firefox's background tasks (its default-browser agent, a scheduled task of the runner image's "
                "Firefox), which rewrite their own profiles; LitePack writes nothing there (R406, CI run "
                "43746466112)"},
+    # R414.
+    {"kind": "file", "path": MOZILLA_ROAMING,
+     "reason": "the runner image's Firefox, whose scheduled default-browser agent writes its own profile list, "
+               "crash reports and pings; LitePack writes nothing under Mozilla (R414, release.yml run 50648227964)"},
+    {"kind": "file", "path": MOZILLA_LOCAL,
+     "reason": "the runner image's Firefox's local folder, made by its default-browser agent (R414)"},
+    {"kind": "key", "path": MOZILLA_KEY,
+     "reason": "the runner image's Firefox's own registry key (its launcher and default-browser agent records, "
+               "R414)"},
     # R401.
     {"kind": "key", "path": SECURITY_MAINTENANCE,
      "reason": "Windows' Security and Maintenance setting up its checks for a user on its own schedule; LitePack "
@@ -2057,14 +2081,35 @@ class Tests(unittest.TestCase):
         cbs = CBS_WEBVIEW.rsplit("\\", 1)[0]
         misses = [cbs + r"\Other\x.json", cbs + r"\EBWebViewX\x.json",
                   CBS_WEBVIEW.replace("Client.CBS", "Client.CBSX") + r"\x.json",
-                  r"%APPDATA%\Mozilla\Firefox\Profiles\abc.default\prefs.js",
-                  FIREFOX_BACKGROUND_TASKS + "X" + r"\prefs.js",
                   r"%LOCALAPPDATA%\org.litepack.gui\EBWebView\Local State"]
         for path in misses:
             self.assertIsNone(allowed("file", path, None, "+", snap()), path)
-        # A registry path under the same names is not a file: nothing excuses it.
-        self.assertIsNone(allowed("key", r"HKCU\Software\Mozilla\Firefox\Background Tasks Profiles", None, "+",
-                                  snap()))
+        # R414 allows Mozilla's own trees, the profiles R406 left out included.
+        self.assertIn("R414", allowed("file", r"%APPDATA%\Mozilla\Firefox\Profiles\abc.default\prefs.js", None, "+",
+                                      snap()) or "")
+
+    def test_r414_firefoxs_own_trees_and_r415_the_guis_aumid_usage_record_and_their_siblings(self):
+        hits = [("file", MOZILLA_ROAMING, None), ("file", MOZILLA_ROAMING + r"\Firefox\profiles.ini", None),
+                ("file", MOZILLA_ROAMING + r"\Firefox\Crash Reports\crash_helper_server-release.log", None),
+                ("file", MOZILLA_ROAMING + r"\Firefox\Pending Pings", None), ("file", MOZILLA_LOCAL + r"\Firefox", None),
+                ("key", MOZILLA_KEY, None), ("key", MOZILLA_KEY + r"\Firefox\Launcher", None),
+                ("value", MOZILLA_KEY + r"\Firefox\Default Browser Agent", "LastPingSentAt")]
+        for sign in "+~-":
+            for kind, path, name in hits:
+                self.assertIn("R414", allowed(kind, path, name, sign, snap()) or "", (sign, kind, path))
+        misses = [("file", r"%APPDATA%\MozillaX\Firefox\profiles.ini", None),
+                  ("file", r"%APPDATA%\Mozilla.ini", None), ("file", r"%PROGRAMDATA%\Mozilla\x", None),
+                  ("file", r"%LOCALAPPDATA%\MozillaX", None), ("key", r"HKCU\Software\MozillaX", None),
+                  ("key", r"HKCU\Software\Classes\Mozilla", None), ("file", FIREFOX_BACKGROUND_TASKS.replace(
+                      "%APPDATA%", "%LOCALAPPDATA%\\Temp") + r"\prefs.js", None)]
+        for kind, path, name in misses:
+            self.assertIsNone(allowed(kind, path, name, "+", snap()), (kind, path))
+        for sign in "+~":
+            self.assertIn("R415", allowed("value", USERASSIST_COUNT, "bet.yvgrcnpx.thv", sign, snap()) or "")
+        self.assertEqual(rot13("bet.yvgrcnpx.thv"), "org.litepack.gui")
+        for name in ("bet.yvgrcnpx.thvk", "bet.yvgrcnpx", "org.litepack.gui", "bet.yvgrcnpx.thv.rkr"):
+            self.assertIsNone(allowed("value", USERASSIST_COUNT, name, "+", snap()), name)
+        self.assertIsNone(allowed("value", USERASSIST_COUNT + "X", "bet.yvgrcnpx.thv", "+", snap()))
 
     def test_r401_the_widgets_hive_logs_and_explorers_startup_log_changed_only(self):
         for leaf in ("UserClasses.dat.LOG2", "User.dat.LOG2", "User.dat.LOG1", "userclasses.dat.log1"):
