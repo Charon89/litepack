@@ -145,10 +145,35 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: llvm-symbolizer (symbolised stacks)
+        # The symbolizer only makes ASan stacks readable: nothing here may fail the night (on 2026-11-27 an
+        # `apt-get update` exited 100 on a 403 from the runner image's packages.microsoft.com source). Use one
+        # that is already on the image; install only if there is none, and let that fail; warn and go on.
+        # The LPK_SYM_* variables exist only so scripts/fuzz-symbolizer-test.sh can point the search elsewhere.
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq llvm
-          echo "ASAN_SYMBOLIZER_PATH=$(command -v llvm-symbolizer)" >> "$GITHUB_ENV"
+          pick() {
+            # Highest-versioned llvm-symbolizer under the two roots, compared numerically.
+            local lib="${LPK_SYM_LIB_DIR:-/usr/lib}" bin="${LPK_SYM_BIN_DIR:-/usr/bin}" f v
+            for f in "$lib"/llvm-*/bin/llvm-symbolizer "$bin"/llvm-symbolizer-*; do
+              [ -x "$f" ] && [ -f "$f" ] || continue
+              v="$(printf '%s\n' "$f" | sed -E 's#.*/llvm-([0-9]+)/bin/llvm-symbolizer$#\1#; t; s#.*/llvm-symbolizer-([0-9]+)$#\1#; t; d')"
+              [ -n "$v" ] && printf '%s %s\n' "$v" "$f"
+            done | sort -n -k1,1 | tail -n 1 | cut -d' ' -f2- || true
+          }
+          sym="$(command -v "${LPK_SYM_LOOKUP:-llvm-symbolizer}" || true)"
+          [ -n "$sym" ] || sym="$(pick || true)"
+          if [ -z "$sym" ] && [ -z "${LPK_SYM_NO_APT:-}" ]; then
+            timeout 120 sudo apt-get update -qq || echo "::warning::apt-get update failed; going on"
+            timeout 120 sudo apt-get install -y -qq llvm || echo "::warning::apt-get install llvm failed; going on"
+            sym="$(command -v "${LPK_SYM_LOOKUP:-llvm-symbolizer}" || true)"
+            [ -n "$sym" ] || sym="$(pick || true)"
+          fi
+          if [ -n "$sym" ] && [ -x "$sym" ]; then
+            echo "ASAN_SYMBOLIZER_PATH=$sym" >> "${GITHUB_ENV:-/dev/null}"
+            echo "llvm-symbolizer: $sym"
+          else
+            echo "::warning::no llvm-symbolizer found; ASan stacks will be unsymbolised"
+          fi
+          exit 0
       - name: Fuzz
         id: fuzz
         env:
