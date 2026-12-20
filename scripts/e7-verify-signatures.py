@@ -1,8 +1,11 @@
-"""E7-3 part 1 (the signature check of release.yml's assemble job, wired in part 2): every PE of every release
-artefact is signed, on the signed list, timestamped, and signed by the expected subject.
+"""E7-3 (the signature check of release.yml's assemble job, wired in part 2): every PE of every release artefact is
+signed, on the signed list, timestamped, and signed by the pinned identity; no archive hides inside an asset.
 
-    python -I scripts/e7-verify-signatures.py <dir> --signed <signed.sha256> --subject <CN or DN>
-        [--version <v>] [--signtool <signtool.exe>] [--sevenzip <7z.exe>]
+    python -I scripts/e7-verify-signatures.py <dir> --signed <signed.sha256> [--identity <json>] [--subject <DN>]
+        [--issuer <DN>] [--eku <OID>] [--allow-nested <sha256> ...] [--version <v>] [--signtool <exe>] [--sevenzip <exe>]
+    python -I scripts/e7-verify-signatures.py reconcile --signed <f> --ledger <label>=<f> ... --inputs <f> ...
+        --asset <arch>=<installer> ... [--uninstaller <arch>=<sha256> ...]
+    python -I scripts/e7-verify-signatures.py uninstaller-check <file> [--stub <NSIS stub>]
     python -I scripts/e7-verify-signatures.py --self-test
 
 `<dir>` is the folder of release assets that `assemble` makes. With `--version` it must hold exactly
@@ -12,20 +15,42 @@ CI self-test, whose folder holds one zip, uses it. Installers go through 7-Zip a
 scripts/e7-artefacts.py's `unpack` does (that code is reused, not copied). Every PE found by content (an `MZ` file
 whose `e_lfanew` points at `PE\\0\\0`, `is_pe`), the installer's own uninstaller and the NSIS plugin DLLs included, must:
 - have its SHA-256 on `--signed` (the list scripts/release-sign.ps1 writes), and
-- pass `signtool verify /pa /v /tw` (exit 0, no warning), whose output must hold the line `The signature is
-  timestamped:` (a signature without a timestamp stops validating when its certificate expires), and
-- carry a signing certificate whose subject is the expected one: signtool prints only the common name, as
-  `Issued to: <CN>` of the last certificate under `Signing Certificate Chain:`, so `--subject` is compared by its `CN=`
-  value (a full DN such as `CN=LitePack Test, O=...` is accepted, its CN is taken).
-The installer itself is a PE and is checked the same way. One line per PE; every failure is printed and the exit is 1.
+- pass `signtool verify /pa /v /tw /all` (exit 0, no warning, exactly one signature block, a `Hash of file (sha256):`
+  line, and the line `The signature is timestamped:`; a signature without a timestamp stops validating when its
+  certificate expires), and
+- carry a signing certificate whose full Subject DN equals the pinned one (compared as DNs, RDNs in order), whose
+  Issuer equals the pinned issuing CA's DN and whose EKUs hold the pinned OID, both when pinned. Subject, Issuer and
+  EKUs come from Windows' own reading of the signature (`Get-AuthenticodeSignature`), not from signtool's text, which
+  prints a common name only. The pins are `--identity` (a JSON file: scripts/signing-identity.json, whose empty
+  issuer and eku are placeholders the controller fills after the first rehearsal; an empty one is printed as unpinned)
+  and the flags. The subject has no placeholder: an empty one fails.
+The installer itself is a PE and is checked the same way. A member that is itself an archive or installer (zip,
+msix and appx, 7z, cab, OLE/msi, rar, gzip, xz, an NSIS installer that is not an uninstaller) fails unless its SHA-256 is
+named by `--allow-nested`; an allowed one gets `signtool verify /pa` like a PE and is unpacked and checked in turn
+(three levels at most). One line per PE; every failure is printed and the exit is 1.
 
-`--self-test` runs on any machine with recorded signtool outputs (a pass, no timestamp, a wrong subject, an untrusted
-root) and the pure-Python parts; it needs neither signtool nor 7-Zip.
+`reconcile` (for `assemble`): every signature the signer made is accounted for. `--ledger label=file` names the
+signer's ledgers (`kind<TAB>pre<TAB>post<TAB>path`); a label `x64` or `arm64` is that architecture's bundle window and
+must hold exactly one installer and one uninstaller line, any other label (say `listed`) none. Every `listed` entry's
+pre-hash must be on one of the `--inputs` lists (the unsigned and signable lists); every post-hash must be on `--signed`
+and every `--signed` entry must be some ledger line's post-hash (a surplus either way fails); each architecture's
+installer post-hash must equal the SHA-256 of that architecture's `--asset`, and the uninstaller post-hash must equal
+the uninstaller inside the installer when `--uninstaller <arch>=<sha256>` gives it (the caller unpacks the installer;
+whether 7-Zip hands back the signed uninstaller byte for byte is not established, see docs/RELEASING.md).
+
+`uninstaller-check`: what the signer asks before it signs an NSIS uninstaller during the bundle: an x86 PE whose
+own NSIS first header (on a 512-byte boundary, at 0x200 or later) carries FH_FLAGS_UNINSTALL and whose stub is a PE;
+with `--stub`, also e7-artefacts.py's `uninstaller_check` against that stub (whether the NSIS `Stubs` files carry a
+first header is not established; the signer passes one only when told to).
+
+`--self-test` runs on any machine with recorded signtool outputs and the pure-Python parts; it needs neither signtool
+nor 7-Zip nor PowerShell.
 """
 
 import argparse
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -50,19 +75,50 @@ Fail = art.Fail
 
 CHAIN_HEADER = "Signing Certificate Chain:"
 TIMESTAMPED = "The signature is timestamped:"
+DIGEST_LINE = re.compile(r"^Hash of file \(sha256\):\s*[0-9A-Fa-f]{64}\s*$")
+SIGNATURE_BLOCK = re.compile(r"^Signature Index:\s*\d+")
 ISSUED_TO = re.compile(r"^\s+Issued to:\s*(.*?)\s*$")
 COUNT = re.compile(r"^Number of (warnings|errors):\s*(\d+)\s*$")
+MAX_DEPTH = 3
+MAGICS = (
+    (b"PK\x03\x04", "zip/msix/appx"), (b"PK\x05\x06", "zip"), (b"7z\xbc\xaf\x27\x1c", "7z"), (b"MSCF", "cab"),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "OLE/msi"), (b"Rar!\x1a\x07", "rar"), (b"\x1f\x8b", "gzip"),
+    (b"\xfd7zXZ\x00", "xz"),
+)
+X86 = 0x14C
 
 
-def cn_of(subject):
-    """The common name of an expected subject: the value after `CN=` of a DN, else the text itself."""
-    m = re.search(r"(?:^|,)\s*CN=([^,]+)", subject)
-    return (m.group(1) if m else subject).strip()
+def split_dn(dn):
+    """The RDNs of a DN, split at commas outside quotes and not escaped, each stripped."""
+    out, cur, quoted, esc = [], [], False, False
+    for ch in dn:
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            cur.append(ch)
+            esc = True
+        elif ch == '"':
+            cur.append(ch)
+            quoted = not quoted
+        elif ch == "," and not quoted:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur).strip())
+    return [r for r in out if r]
+
+
+def norm_dn(dn):
+    """A DN as compared: its RDNs, in order, joined by ', ' (whitespace after commas does not matter, order does)."""
+    return ", ".join(split_dn(dn or ""))
 
 
 def parse_verify(text, rc):
-    """(problems, subject) from `signtool verify /pa /v /tw` output and exit code. `subject` is the signing
-    certificate's common name (the last `Issued to:` under the signing chain), or None."""
+    """(problems, subject) from `signtool verify /pa /v /tw /all` output and exit code. `subject` is the signing
+    certificate's common name as signtool prints it (the last `Issued to:` under the signing chain), or None; it is
+    only for messages, the identity comes from Windows (`cert_info`)."""
     problems = []
     lines = [l.rstrip("\r") for l in text.splitlines()]
     subject, in_chain = None, False
@@ -88,14 +144,43 @@ def parse_verify(text, rc):
         m = COUNT.match(l)
         if m and int(m.group(2)) > 0:
             problems.append(f"signtool reports {m.group(2)} {m.group(1)}")
+    blocks = sum(1 for l in lines if SIGNATURE_BLOCK.match(l))
+    if blocks > 1:
+        problems.append(f"{blocks} signatures, expected exactly one")
+    if blocks >= 1 and not any(DIGEST_LINE.match(l.strip()) for l in lines):
+        problems.append("no 'Hash of file (sha256):' line: the digest algorithm is not SHA256")
     if not any(l.strip().startswith(TIMESTAMPED) for l in lines):
         problems.append("the signature is not timestamped (no 'The signature is timestamped:' line)")
     return problems, subject
 
 
 def run_signtool(exe, path):
-    r = subprocess.run([exe, "verify", "/pa", "/v", "/tw", str(path)], capture_output=True)
+    r = subprocess.run([exe, "verify", "/pa", "/v", "/tw", "/all", str(path)], capture_output=True)
     return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+
+CERT_SCRIPT = (
+    "$s = Get-AuthenticodeSignature -LiteralPath $env:LPK_VERIFY_FILE; $c = $s.SignerCertificate; "
+    "[pscustomobject]@{ Status = $s.Status.ToString(); "
+    "Subject = $(if ($c) { $c.Subject } else { $null }); Issuer = $(if ($c) { $c.Issuer } else { $null }); "
+    "Eku = @($(if ($c) { $c.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId } })) } | ConvertTo-Json -Compress"
+)
+
+
+def cert_info(path):
+    """{'Subject', 'Issuer', 'Eku': [OID]} of the file's signing certificate, read by Windows PowerShell's
+    Get-AuthenticodeSignature (the file's path travels in the environment, never in the command)."""
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps:
+        raise Fail("no PowerShell to read the signing certificate with")
+    env = dict(os.environ, LPK_VERIFY_FILE=str(path))
+    r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", CERT_SCRIPT], capture_output=True, env=env)
+    if r.returncode != 0:
+        raise Fail(f"reading the certificate of {Path(path).name} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
+    info = json.loads(r.stdout.decode("utf-8", "replace"))
+    eku = info.get("Eku")
+    info["Eku"] = [eku] if isinstance(eku, str) else list(eku or [])
+    return info
 
 
 def find_signtool(given):
@@ -137,22 +222,55 @@ def discover(folder):
     return out
 
 
-def check(artefacts, signed, subject, verify, work):
-    """(lines, errors) over unpacked artefacts. `verify(path)` returns (rc, text) of signtool for one file."""
+def archive_kind(path):
+    """What archive or installer a file is by its magic (None if none): zip and msix/appx, 7z, cab, OLE (msi), rar,
+    gzip, xz, and a PE that carries an NSIS first header without the uninstaller flag (an NSIS installer)."""
+    data = Path(path).read_bytes()
+    for magic, name in MAGICS:
+        if data.startswith(magic):
+            return name
+    if art.is_pe(path):
+        s = art.nsis_first_header(data)
+        if s is not None and not art.u32(data, s) & art.FH_FLAGS_UNINSTALL:
+            return "NSIS installer"
+    return None
+
+
+def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset(), sevenzip=None):
+    """(lines, errors) over unpacked artefacts. `verify(path)` returns (rc, text) of signtool for one file,
+    `certinfo(path)` the certificate's {'Subject', 'Issuer', 'Eku'}; `identity` is {'subject', 'issuer', 'eku'}
+    (issuer and eku may be empty: unpinned); `allow` is the set of SHA-256 of nested archives that may exist."""
     lines, errors, cache = [], [], {}
-    want = cn_of(subject)
+    want = norm_dn(identity.get("subject", ""))
+    if not want:
+        return lines, ["the expected subject is not set (placeholder): pin it in scripts/signing-identity.json"]
+    want_issuer = norm_dn(identity.get("issuer", ""))
+    want_eku = (identity.get("eku") or "").strip()
+    for what, v in (("issuer", want_issuer), ("eku", want_eku)):
+        if not v:
+            lines.append(f"note: the expected {what} is not pinned yet (placeholder), only the subject is compared")
     n = 0
-    candidates = []
+    seen_allowed = set()
+    # (artefact name, member label, file, depth, top level?)
+    work_list = []
     for a in artefacts:
-        candidates.append((a.name, a.name, a.path))  # the installer is a PE too; a zip is not
-        for rel, f in a.files:
-            candidates.append((a.name, rel, f))
-    for aname, rel, f in candidates:
-        if not art.is_pe(f):
+        work_list.append((a.name, a.name, a.path, 0, True))  # the installer is a PE too; a zip is not
+        work_list += [(a.name, rel, f, 0, True) for rel, f in a.files]
+    while work_list:
+        aname, rel, f, depth, top = work_list.pop(0)
+        label = aname if rel == aname else f"{aname}: {rel}"
+        is_pe = art.is_pe(f)
+        h = sha256_file(f)
+        nested = None if (rel == aname and top) else archive_kind(f)
+        if nested and h not in allow:
+            errors.append(f"{label} ({h}): a nested {nested} that is not on the allow-list (--allow-nested)")
+            continue
+        if nested and depth >= MAX_DEPTH:
+            errors.append(f"{label} ({h}): nested archives more than {MAX_DEPTH} levels deep")
+            continue
+        if not is_pe and not nested:
             continue
         n += 1
-        label = aname if rel == aname else f"{aname}: {rel}"
-        h = sha256_file(f)
         problems = []
         if h not in signed:
             problems.append("not on the signed list")
@@ -161,20 +279,38 @@ def check(artefacts, signed, subject, verify, work):
             copy.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, copy)
             rc, text = verify(copy)
-            cache[h] = parse_verify(text, rc)
-        vproblems, got = cache[h]
+            vproblems, got = parse_verify(text, rc)
+            cache[h] = (vproblems, got, certinfo(copy) if rc == 0 else None)
+        vproblems, got, info = cache[h]
         problems += vproblems
-        if got is None:
-            problems.append("no signing certificate in signtool's output")
-        elif got != want:
-            problems.append(f"signed by {got!r}, expected {want!r}")
+        if info is None:
+            problems.append("no signing certificate")
+        else:
+            if norm_dn(info.get("Subject")) != want:
+                problems.append(f"signed by {info.get('Subject')!r}, expected {identity.get('subject')!r}")
+            if want_issuer and norm_dn(info.get("Issuer")) != want_issuer:
+                problems.append(f"issued by {info.get('Issuer')!r}, expected {identity.get('issuer')!r}")
+            if want_eku and want_eku not in (info.get("Eku") or []):
+                problems.append(f"the certificate's EKUs {info.get('Eku')} lack {want_eku}")
         if problems:
             errors += [f"{label} ({h}): {p}" for p in problems]
         else:
-            lines.append(f"{label}: signed by {got}, timestamped, on the signed list, sha256 {h}")
+            lines.append(f"{label}: signed by {info.get('Subject')}, timestamped, on the signed list, sha256 {h}")
+        if nested:
+            seen_allowed.add(h)
+            try:
+                k = f"nested{n:05d}"
+                inner = art.unpack(f, "x64", "nested", Path(work) / k, sevenzip,
+                                   through_7z=not zipfile.is_zipfile(f))
+            except (Fail, OSError, zipfile.BadZipFile) as e:
+                errors.append(f"{label} ({h}): cannot be unpacked: {e}")
+                continue
+            work_list += [(aname, f"{rel}: {r}", p, depth + 1, False) for r, p in inner.files]
     if n == 0:
         errors.append("no PE found in any artefact")
-    lines.append(f"{n} PEs checked")
+    for h in sorted(set(allow) - seen_allowed):
+        lines.append(f"note: the allowed nested archive {h} was not found")
+    lines.append(f"{n} PEs and packages checked")
     return lines, errors
 
 
@@ -194,21 +330,159 @@ def report(lines, errors):
     return 0
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# The signer's questions about an uninstaller, and the ledger's reconciliation.
+
+
+def uninstaller_problems(data, stub=None):
+    """The reasons `data` is not an NSIS uninstaller the signer may sign (empty: it is one)."""
+    problems = []
+    if not (len(data) >= 0x40 and data[:2] == b"MZ"):
+        return ["not a PE"]
+    pe = art.u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        return ["not a PE"]
+    machine = art.u16(data, pe + 4)
+    if machine != X86:
+        problems.append(f"machine {machine:#06x}, an NSIS uninstaller is x86 (0x014c)")
+    s = art.nsis_first_header(data)
+    if s is None:
+        return problems + ["no NSIS first header on a 512-byte boundary"]
+    if s < 0x200:
+        problems.append(f"its first header is at {s:#x}, below 0x200")
+    if not art.u32(data, s) & art.FH_FLAGS_UNINSTALL:
+        problems.append("its first header's flags lack FH_FLAGS_UNINSTALL")
+    try:
+        art.pe_layout(data[:s])
+    except Fail as e:
+        problems.append(f"its stub [0, {s:#x}) is not a PE: {e}")
+    if stub is not None and not problems:
+        try:
+            problems += art.uninstaller_check(data, art.Stub(stub))[1]
+        except Fail as e:
+            problems.append(f"the NSIS stub cannot be read: {e}")
+    return problems
+
+
+def read_ledger(path):
+    out = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        f = line.split("\t")
+        if len(f) != 4 or f[0] not in ("listed", "installer", "uninstaller") or not all(
+                re.fullmatch(r"[0-9a-f]{64}", x) for x in f[1:3]):
+            raise Fail(f"{path}: not a ledger line (kind, pre, post, path): {line!r}")
+        out.append(tuple(f))
+    return out
+
+
+def reconcile(ledgers, inputs, signed, assets, uninstallers):
+    """errors of the ledger against the signed list. `ledgers` {label: [(kind, pre, post, path)]}, `inputs` the set of
+    SHA-256 of the listed inputs, `signed` the set of signed.sha256's hashes, `assets` {arch: installer SHA-256},
+    `uninstallers` {arch: SHA-256 of the uninstaller inside that installer}."""
+    errors, posts = [], set()
+    for label, entries in sorted(ledgers.items()):
+        arch = label in ("x64", "arm64")
+        count = {k: sum(1 for e in entries if e[0] == k) for k in ("installer", "uninstaller")}
+        for k in ("installer", "uninstaller"):
+            want = 1 if arch else 0
+            if count[k] != want:
+                errors.append(f"ledger {label}: {count[k]} {k} signatures, expected {want}")
+        for kind, pre, post, path in entries:
+            posts.add(post)
+            if kind == "listed" and pre not in inputs:
+                errors.append(f"ledger {label}: {path} was signed from {pre}, which is on no list of inputs")
+            if post not in signed:
+                errors.append(f"ledger {label}: {path}'s signed hash {post} is not on signed.sha256")
+            if kind == "installer" and assets.get(label) != post:
+                errors.append(f"ledger {label}: the installer's signed hash {post} is not the release asset's "
+                              f"({assets.get(label)})")
+            if kind == "uninstaller" and label in uninstallers and uninstallers[label] != post:
+                errors.append(f"ledger {label}: the uninstaller's signed hash {post} is not the one inside the "
+                              f"installer ({uninstallers[label]})")
+    for h in sorted(signed - posts):
+        errors.append(f"signed.sha256 lists {h}, which no ledger line made (a surplus signature)")
+    return errors
+
+
+def fake_nsis(uninstaller):
+    """A minimal x86 PE with an NSIS first header at 0x200 (for tests; not a runnable program)."""
+    stub = bytearray(art.pesec.fake_pe([".text"], opt_size=224, arch=X86))
+    stub += bytes(0x200 - len(stub))
+    flags = art.FH_FLAGS_UNINSTALL if uninstaller else 0
+    return bytes(stub) + flags.to_bytes(4, "little") + art.NSIS_MAGIC + bytes(64)
+
+
+def pairs(items, what):
+    out = {}
+    for it in items or []:
+        k, sep, v = it.partition("=")
+        if not sep:
+            raise Fail(f"{what}: expected <label>=<value>, got {it!r}")
+        out[k] = v
+    return out
+
+
 def main(argv):
+    if argv and argv[0] == "uninstaller-check":
+        ap = argparse.ArgumentParser(prog="uninstaller-check")
+        ap.add_argument("file")
+        ap.add_argument("--stub")
+        a = ap.parse_args(argv[1:])
+        try:
+            stub = Path(a.stub).read_bytes() if a.stub else None
+            problems = uninstaller_problems(Path(a.file).read_bytes(), stub)
+        except OSError as e:
+            problems = [str(e)]
+        if problems:
+            print("; ".join(problems))
+            return 1
+        print("an NSIS uninstaller")
+        return 0
+    if argv and argv[0] == "fake-nsis":
+        out = Path(argv[1])
+        out.write_bytes(fake_nsis("--installer" not in argv[2:]))
+        return 0
+    if argv and argv[0] == "reconcile":
+        ap = argparse.ArgumentParser(prog="reconcile")
+        ap.add_argument("--signed", required=True)
+        ap.add_argument("--ledger", action="append", required=True)
+        ap.add_argument("--inputs", action="append", required=True)
+        ap.add_argument("--asset", action="append", default=[])
+        ap.add_argument("--uninstaller", action="append", default=[])
+        a = ap.parse_args(argv[1:])
+        try:
+            ledgers = {k: read_ledger(v) for k, v in pairs(a.ledger, "--ledger").items()}
+            inputs = {h for f in a.inputs for h, _ in art.read_sums(f)}
+            assets = {k: sha256_file(v) for k, v in pairs(a.asset, "--asset").items()}
+            errors = reconcile(ledgers, inputs, read_signed(a.signed), assets, pairs(a.uninstaller, "--uninstaller"))
+        except (Fail, OSError) as e:
+            print(f"e7-verify-signatures: {e}", file=sys.stderr)
+            return 1
+        return report([f"ledgers: {', '.join(sorted(ledgers))}"], errors)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("dir", nargs="?")
     ap.add_argument("--signed")
+    ap.add_argument("--identity")
     ap.add_argument("--subject")
+    ap.add_argument("--issuer")
+    ap.add_argument("--eku")
+    ap.add_argument("--allow-nested", action="append", default=[])
     ap.add_argument("--version")
     ap.add_argument("--signtool")
     ap.add_argument("--sevenzip")
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
-    if not (a.dir and a.signed and a.subject):
-        ap.error("a folder, --signed and --subject (or --self-test)")
+    if not (a.dir and a.signed):
+        ap.error("a folder and --signed (or --self-test)")
     try:
+        ident = json.loads(Path(a.identity).read_text(encoding="utf-8")) if a.identity else {}
+        for k in ("subject", "issuer", "eku"):
+            if getattr(a, k):
+                ident[k] = getattr(a, k)
         signed = read_signed(a.signed)
         exe = find_signtool(a.signtool)
         with tempfile.TemporaryDirectory() as work:
@@ -218,8 +492,9 @@ def main(argv):
                 raise Fail(f"no installer or zip in {a.dir}")
             arts = [art.unpack(p, arch, kind, work / "unpacked" / f"{arch}-{kind}-{i}", a.sevenzip)
                     for i, (p, arch, kind) in enumerate(found)]
-            return report(*check(arts, signed, a.subject, lambda p: run_signtool(exe, p), work / "verify"))
-    except (Fail, OSError, zipfile.BadZipFile) as e:
+            return report(*check(arts, signed, ident, lambda p: run_signtool(exe, p), cert_info, work / "verify",
+                                 frozenset(a.allow_nested), a.sevenzip))
+    except (Fail, OSError, zipfile.BadZipFile, json.JSONDecodeError) as e:
         print(f"e7-verify-signatures: {e}", file=sys.stderr)
         return 1
 
@@ -324,47 +599,161 @@ def self_test():
        and not any("not timestamped" in x for x in p))
     p, s = parse_verify("SignTool Error: No signature found.\n\nNumber of errors: 1\n", 1)
     ok("parse: an unsigned file has no subject", s is None and any("exited 1" in x for x in p))
-    ok("cn_of: a DN and a bare CN", cn_of("CN=LitePack Test, O=Acme, C=US") == "LitePack Test"
-       and cn_of("LitePack Test") == "LitePack Test" and cn_of("O=Acme, CN=Big, Inc") == "Big")
+    p, s = parse_verify(GOOD.replace("Hash of file (sha256):", "Hash of file (sha1):"), 0)
+    ok("parse: a digest line other than sha256 fails", any("SHA256" in x for x in p))
+    two = GOOD.replace("Successfully verified", "Signature Index: 1\nHash of file (sha256): " + "A" * 64 + "\n\nSuccessfully verified")
+    p, s = parse_verify(two, 0)
+    ok("parse: a second signature block fails", any("2 signatures" in x for x in p))
+    ok("dn: commas inside quotes and the order of RDNs", norm_dn('CN=A ,O="Big, Inc" ,C=US') == 'CN=A, O="Big, Inc", C=US'
+       and norm_dn("CN=A, O=B") != norm_dn("O=B, CN=A") and split_dn(r"CN=A\, B, O=C") == [r"CN=A\, B", "O=C"])
 
+    ident = {"subject": "CN=LitePack Test", "issuer": "CN=LitePack Test", "eku": "1.3.6.1.5.5.7.3.3"}
+    good_info = {"Subject": "CN=LitePack Test", "Issuer": "CN=LitePack Test", "Eku": ["1.3.6.1.5.5.7.3.3"]}
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         pe = art.pesec.fake_pe([".text", ".rdata"])
         files = {n: pe + n.encode() for n in ("a.exe", "b.exe", "c.dll")}
         hashes = {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}
-        out = {}
+        count = [0]
 
         def make(label, members):
             z = d / f"{label}-0.1.0-windows-x64-cli.zip"
             with zipfile.ZipFile(z, "w") as zf:
                 for n, b in members.items():
                     zf.writestr(n, b)
-            a = art.unpack(z, "x64", "cli", d / "u" / label)
-            return [a]
+            return [art.unpack(z, "x64", "cli", d / "u" / label)]
 
         by_hash = {hashes["a.exe"]: (0, GOOD), hashes["b.exe"]: (0, GOOD)}
+        infos = {hashes["a.exe"]: good_info, hashes["b.exe"]: good_info}
 
         def verify(path):
             return by_hash.get(sha256_file(path), (1, "SignTool Error: No signature found.\n"))
 
+        def certinfo(path):
+            return infos.get(sha256_file(path), {"Subject": None, "Issuer": None, "Eku": []})
+
+        def run(label, members, signed, identity=ident, allow=frozenset()):
+            count[0] += 1
+            return check(make(label, members), signed, identity, verify, certinfo, d / f"w{count[0]}", allow)
+
         full = {"LitePack/a.exe": files["a.exe"], "LitePack/b.exe": files["b.exe"], "LitePack/readme.txt": b"hi"}
         signed = {hashes["a.exe"], hashes["b.exe"]}
-        lines, errors = check(make("good", full), signed, "CN=LitePack Test", verify, d / "w1")
-        ok("check: signed PEs pass, a text file is not a PE", errors == [] and lines[-1] == "2 PEs checked")
-        lines, errors = check(make("unsigned", {**full, "LitePack/c.dll": files["c.dll"]}), signed,
-                              "CN=LitePack Test", verify, d / "w2")
+        lines, errors = run("good", full, signed)
+        ok("check: signed PEs pass, a text file is not a PE", errors == [] and lines[-1] == "2 PEs and packages checked")
+        lines, errors = run("unsigned", {**full, "LitePack/c.dll": files["c.dll"]}, signed)
         ok("check: an unsigned PE fails (not on the list, signtool refuses)",
            any("c.dll" in e and "not on the signed list" in e for e in errors) and any("No signature" in e for e in errors))
-        lines, errors = check(make("notlisted", full), {hashes["a.exe"]}, "CN=LitePack Test", verify, d / "w3")
+        lines, errors = run("notlisted", full, {hashes["a.exe"]})
         ok("check: a signed PE missing from the list fails", len(errors) == 1 and "b.exe" in errors[0])
         by_hash[hashes["b.exe"]] = (2, NO_TIMESTAMP)
-        lines, errors = check(make("nots", full), signed, "CN=LitePack Test", verify, d / "w4")
+        lines, errors = run("nots", full, signed)
         ok("check: a PE without a timestamp fails", any("b.exe" in e and "not timestamped" in e for e in errors))
         by_hash[hashes["b.exe"]] = (0, GOOD)
-        lines, errors = check(make("subject", full), signed, "CN=Someone Else", verify, d / "w5")
-        ok("check: the wrong subject fails", sum("expected 'Someone Else'" in e for e in errors) == 2)
-        lines, errors = check([], signed, "CN=LitePack Test", verify, d / "w6")
-        ok("check: nothing to check fails", errors == ["no PE found in any artefact"] or "no PE" in errors[0])
+        lines, errors = run("subject", full, signed, {**ident, "subject": "CN=Someone Else"})
+        ok("check: the wrong subject fails", sum("expected 'CN=Someone Else'" in e for e in errors) == 2)
+        lines, errors = run("subject-dn", full, signed, {**ident, "subject": "CN=LitePack Test, O=Nobody"})
+        ok("check: a longer expected DN does not match the bare CN", sum("signed by" in e for e in errors) == 2)
+        infos[hashes["b.exe"]] = {**good_info, "Subject": "CN=Big\\, Co, O=X"}
+        lines, errors = run("comma", full, signed, {**ident, "subject": "CN=Big\\, Co, O=X"})
+        ok("check: a comma inside a name is not truncated", sum("signed by" in e for e in errors) == 1)
+        infos[hashes["b.exe"]] = good_info
+        lines, errors = run("issuer", full, signed, {**ident, "issuer": "CN=Other CA"})
+        ok("check: the wrong issuer fails", sum("issued by" in e for e in errors) == 2)
+        lines, errors = run("eku", full, signed, {**ident, "eku": "1.2.3"})
+        ok("check: a missing EKU fails", sum("lack 1.2.3" in e for e in errors) == 2)
+        lines, errors = run("unpinned", full, signed, {"subject": "CN=LitePack Test", "issuer": "", "eku": ""})
+        ok("check: an unpinned issuer and EKU pass with a note", errors == [] and sum(l.startswith("note:") for l in lines) == 2)
+        lines, errors = run("nosubject", full, signed, {"subject": "", "issuer": "", "eku": ""})
+        ok("check: an empty expected subject fails", len(errors) == 1 and "not set" in errors[0])
+        lines, errors = check([], signed, ident, verify, certinfo, d / "wx")
+        ok("check: nothing to check fails", any("no PE" in e for e in errors))
+
+        # Nested archives: any archive or installer inside an asset fails unless allow-listed, and an allowed one is
+        # unpacked and checked in turn.
+        def zipbytes(members):
+            import io
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w") as zf:
+                for n, data in members.items():
+                    zf.writestr(n, data)
+            return b.getvalue()
+
+        inner_bad = zipbytes({"c.dll": files["c.dll"], "a.exe": files["a.exe"]})
+        inner_good = zipbytes({"a.exe": files["a.exe"]})
+        nested = {**full, "LitePack/inner.zip": inner_bad}
+        lines, errors = run("nested-bad", nested, signed)
+        ok("check: a nested zip fails unless allowed", any("inner.zip" in e and "nested zip" in e for e in errors))
+        hb = hashlib.sha256(inner_bad).hexdigest()
+        by_hash[hb] = (0, GOOD)
+        infos[hb] = good_info
+        lines, errors = run("nested-allowed-bad", nested, signed | {hb}, allow=frozenset({hb}))
+        ok("check: an allowed nested zip is unpacked and its unsigned PE fails",
+           any("inner.zip: c.dll" in e and "not on the signed list" in e for e in errors))
+        hg = hashlib.sha256(inner_good).hexdigest()
+        by_hash[hg] = (0, GOOD)
+        infos[hg] = good_info
+        lines, errors = run("nested-allowed-good", {**full, "LitePack/inner.zip": inner_good}, signed | {hg},
+                            allow=frozenset({hg}))
+        ok("check: an allowed nested zip of signed PEs passes", errors == [] and lines[-1] == "4 PEs and packages checked")
+        for label, magic in (("7z", b"7z\xbc\xaf\x27\x1c" + bytes(30)), ("cab", b"MSCF" + bytes(30)),
+                             ("ole", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(30))):
+            lines, errors = run("nested-" + label, {**full, "LitePack/x.bin": magic}, signed)
+            ok(f"check: a nested {label} fails", any("x.bin" in e and "allow-list" in e for e in errors))
+        lines, errors = run("nested-nsis", {**full, "LitePack/setup.exe": fake_nsis(False)}, signed)
+        ok("check: a nested NSIS installer fails", any("nested NSIS installer" in e for e in errors))
+        lines, errors = run("nested-uninst", {**full, "LitePack/uninstall.exe": fake_nsis(True)}, signed)
+        ok("check: an NSIS uninstaller is a PE, not a nested installer", not any("a nested" in e for e in errors))
+
+        # The uninstaller question and the ledger.
+        ok("uninstaller: a fake x86 NSIS uninstaller passes", uninstaller_problems(fake_nsis(True)) == [])
+        ok("uninstaller: an installer (no flag) fails", any("FH_FLAGS_UNINSTALL" in x for x in uninstaller_problems(fake_nsis(False))))
+        ok("uninstaller: an x64 PE fails", any("x86" in x for x in uninstaller_problems(files["a.exe"])))
+        ok("uninstaller: a text file fails", uninstaller_problems(b"hello") == ["not a PE"])
+        up = d / "u.exe"
+        up.write_bytes(fake_nsis(True))
+        ok("uninstaller-check: the command's exit codes", main(["uninstaller-check", str(up)]) == 0
+           and main(["uninstaller-check", str(d / "nothing")]) == 1)
+        sub = d / "gen.exe"
+        main(["fake-nsis", str(sub), "--installer"])
+        ok("fake-nsis: --installer writes the no-flag variant", uninstaller_problems(sub.read_bytes()) != [])
+
+        H = lambda c: c * 64
+        led = {
+            "listed": [("listed", H("1"), H("a"), "p/a.exe")],
+            "x64": [("installer", H("2"), H("b"), "i.exe"), ("uninstaller", H("3"), H("c"), "u.exe"),
+                    ("listed", H("4"), H("d"), "n.dll")],
+            "arm64": [("installer", H("5"), H("e"), "j.exe"), ("uninstaller", H("6"), H("f"), "v.exe")],
+        }
+        inputs = {H("1"), H("4")}
+        sg = {H(c) for c in "abcdef"}
+        assets = {"x64": H("b"), "arm64": H("e")}
+        un = {"x64": H("c"), "arm64": H("f")}
+        ok("reconcile: a complete ledger passes", reconcile(led, inputs, sg, assets, un) == [])
+        ok("reconcile: a surplus signed hash fails", any("surplus" in e for e in reconcile(led, inputs, sg | {H("9")}, assets, un)))
+        ok("reconcile: a ledger post missing from signed.sha256 fails",
+           any("not on signed.sha256" in e for e in reconcile(led, inputs, sg - {H("a")}, assets, un)))
+        ok("reconcile: a listed pre-hash that is no input fails", any("no list of inputs" in e for e in reconcile(led, {H("1")}, sg, assets, un)))
+        ok("reconcile: an installer that is not the asset fails",
+           any("release asset" in e for e in reconcile(led, inputs, sg, {**assets, "x64": H("0")}, un)))
+        ok("reconcile: an uninstaller that is not the installer's fails",
+           any("inside the installer" in e for e in reconcile(led, inputs, sg, assets, {**un, "arm64": H("0")})))
+        two_inst = {**led, "x64": led["x64"] + [("installer", H("7"), H("9"), "k.exe")]}
+        ok("reconcile: a second installer in a window fails",
+           any("2 installer" in e for e in reconcile(two_inst, inputs, sg | {H("9")}, assets, un)))
+        no_un = {**led, "arm64": led["arm64"][:1]}
+        ok("reconcile: a window without an uninstaller fails",
+           any("0 uninstaller" in e for e in reconcile(no_un, inputs, sg - {H("f")}, assets, un)))
+        stray = {**led, "listed": led["listed"] + [("installer", H("8"), H("a"), "x.exe")]}
+        ok("reconcile: an installer outside a window fails", any("listed: 1 installer" in e for e in reconcile(stray, inputs, sg, assets, un)))
+        lf = d / "ledger"
+        lf.write_text(f"listed\t{H('1')}\t{H('a')}\tC:\\p\\a.exe\n", encoding="utf-8")
+        ok("read_ledger: a line with its path", read_ledger(lf) == [("listed", H("1"), H("a"), "C:\\p\\a.exe")])
+        lf.write_text("listed\tx\ty\tz\n", encoding="utf-8")
+        try:
+            read_ledger(lf)
+            ok("read_ledger: a bad line fails", False)
+        except Fail:
+            ok("read_ledger: a bad line fails", True)
 
         folder = d / "assets"
         folder.mkdir()
