@@ -66,9 +66,10 @@ pub fn write_inputs(
 }
 
 /// Like [`archive_store`], writing to a new file at `archive_path` (create-new: an existing
-/// file is an error). The data is synced before the trailer is written. A failed write (an error, or a panic, which is re-raised) leaves
-/// no partial archive behind. When `archive_path` is inside `root` the output file is left out
-/// of the archive (matched by file identity) and nothing else changes.
+/// file is an error). The data is synced before the trailer is written. A failed write (an
+/// error, or a panic, which is re-raised) leaves no partial archive behind. When `archive_path`
+/// is inside `root` the output file is left out of the archive (matched by file identity) and
+/// nothing else changes.
 pub fn archive_store_file(
     root: &Path,
     archive_path: &Path,

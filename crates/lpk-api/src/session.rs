@@ -1596,22 +1596,24 @@ impl Session {
             return Err(unsupported_foreign("repair", &self.path));
         }
         let fail = |e: FormatError| Error::format(e, Some(&self.path));
+        // Declared before the handle, so the handle is closed before the guard removes the copy,
+        // on an error and on a panic alike. Armed only once the copy is ours (a refused
+        // create-new removes nothing); only a finished repair disarms it again.
+        let mut remove = RemoveNew {
+            path: out,
+            armed: false,
+        };
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .open(out)
             .map_err(|e| fail(FormatError::Io(e)))?;
+        remove.armed = true;
         // Mark of the Web, before the first byte (a volume that cannot hold it: unmarked).
         if let Some(z) = self.out_zone() {
             lpk_core::motw::mark(&file, z);
         }
-        // Armed only once the copy is ours (a refused create-new removes nothing); an error, a
-        // cancel and a panic all remove it, and only a finished repair keeps it.
-        let mut remove = RemoveNew {
-            path: out,
-            armed: true,
-        };
         let g = self.read_guard(&m.cancel)?;
         let m = &g.monitor(m);
         let r = self.fork().and_then(|mut a| {

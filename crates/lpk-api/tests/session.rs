@@ -64,6 +64,10 @@ fn test_check_repair_and_their_cancellation() {
     let copy2 = dir.path().join("copy2.lpk");
     assert_eq!(s.repair(&copy2, &m).unwrap_err().class, Class::Cancelled);
     assert!(!copy2.exists(), "a cancelled repair removes its copy");
+    // A refused target (it exists) is neither touched nor removed.
+    let before = std::fs::read(&copy).unwrap();
+    assert!(s.repair(&copy, &Monitor::default()).is_err());
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
 }
 
 #[test]
