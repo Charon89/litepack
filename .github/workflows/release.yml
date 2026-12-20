@@ -888,6 +888,8 @@ jobs:
           python -I scripts/e7-verify-signatures.py reconcile --signed "$T/signed-all.sha256" \
             --inputs "$T/unsigned-x64/unsigned.sha256" --inputs "$T/unsigned-arm64/unsigned.sha256" \
             --inputs "$T/tools/signable.sha256" "${args[@]}"
+          # modern-wizard.bmp: NSIS Modern UI's wizard bitmap from the pinned NSIS that tauri's template uses, found in
+          # $PLUGINSDIR; the verifier still checks by content that it is neither a PE nor an archive.
           python -I scripts/e7-verify-signatures.py "$T/assets" --signed "$T/signed-all.sha256" \
             --identity scripts/signing-identity-rehearsal.json \
             --allow-file modern-wizard.bmp \
