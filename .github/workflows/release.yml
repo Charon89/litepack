@@ -774,6 +774,11 @@ jobs:
           sz="$(cygpath -m "$PROGRAMFILES")/7-Zip/7z.exe"
           mkdir -p "$T/installers"
           cp "$T"/setups/*-setup.exe "$T/installers/"
+          # The six signed PEs are the build jobs' own bytes apart from the signature (the build's list is bound to the
+          # build job's output above); sign's own lists and ledger are not trusted for that.
+          for arch in x64 arm64; do
+            python -I scripts/e7-artefacts.py compare-signed --unsigned "$T/unsigned-$arch" --signed "$T/signed-$arch"
+          done
           for arch in x64 arm64; do
             python -I scripts/e7-artefacts.py presign-uninstaller --ledger "$T/signed-$arch/ledger.tsv" \
               --presign-dir "$T/signed-$arch/presign" --installer "$T/installers/LitePack_${VERSION}_${arch}-setup.exe" --sevenzip "$sz"
