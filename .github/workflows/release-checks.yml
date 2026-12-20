@@ -216,3 +216,33 @@ jobs:
           # The shipped worker serves the same test fixture (E4-2), staged under the test's name.
           cp ../lpk-worker.exe lpk-test-worker.exe
           run
+
+  # E7-3 part 1: the allow-list signer (scripts/release-sign.ps1) and the signature verifier
+  # (scripts/e7-verify-signatures.py) proved with a throwaway certificate, `CN=LitePack Test`, created for this run,
+  # trusted on this runner only and removed at the end. No secret, no token, no environment of the release, no
+  # download: signtool.exe is the Windows SDK's on the image, 7-Zip and rustc are the image's too. Part 2 wires the
+  # real signing identity in (docs/RELEASING.md, "Signing (E7-3)").
+  signing:
+    name: signer and verifier self-test (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13.7"
+      - name: Self-test of the signer and the verifier
+        shell: pwsh
+        run: ./scripts/release-sign-selftest.ps1 -Work "$env:RUNNER_TEMP/signing"
+      - name: Remove the throwaway certificate
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $t = $env:LITEPACK_TEST_THUMB
+          if (-not $t) { Write-Host 'no certificate was created'; exit 0 }
+          foreach ($s in 'Root', 'TrustedPublisher') { certutil -delstore $s $t | Out-Null }
+          Remove-Item -LiteralPath "Cert:\CurrentUser\My\$t" -ErrorAction SilentlyContinue
+          Write-Host "removed the certificate $t from Root, TrustedPublisher and My"
+          exit 0
