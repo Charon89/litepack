@@ -188,7 +188,7 @@ function Refused([string]$what, [string[]]$argv, [hashtable]$envv, [string]$text
     $h = if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) { Sha $file } else { $null }
     $rc = Sign $argv $envv
     Assert ($rc -ne 0 -and $script:last -match $text) $what
-    if ($h) { Assert ((Sha $file) -eq $h) "$what: the file is byte-identical" }
+    if ($h) { Assert ((Sha $file) -eq $h) "${what}: the file is byte-identical" }
 }
 PlacePe 'installerA' $installer
 $hi = Sha $installer
