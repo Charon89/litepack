@@ -74,13 +74,13 @@ bug in its own commit.
 
 ## CI
 
-`.github/workflows/fuzz.yml` (E4-6, kept running by E8-1): nightly at 03:17 UTC and by hand
+`.github/workflows/fuzz.yml` (E4-6, kept running by E8-1): at 03:17 UTC on the 1st, 7th, 13th, 19th, 25th and 31st of each month (D-185) and by hand
 (`workflow_dispatch`, input `seconds` per target, 1..3600). A `targets` job checks the target lists
 (`check-targets.sh`) and makes the matrix; a `build` job compiles every target once (`cargo fuzz build`) and
-passes the binaries on; one `fuzz` job per target runs `run.sh` on them (`LPK_FUZZ_BIN_DIR`) for 600 s, or
-3,600 s on Mondays (PLAN E4 decision (e), a budget the owner may change). Each target's corpus persists in the
+passes the binaries on; one `fuzz` job per target runs `run.sh` on them (`LPK_FUZZ_BIN_DIR`) for
+600 s per target on every run (D-185, the owner's budget since 2026-12-20; before it, 600 s nightly and 3,600 s on Mondays, PLAN E4 decision (e)); the schedule never leaves 7 days between runs, so the cache never evicts a corpus. Each target's corpus persists in the
 Actions cache (`fuzz-corpus-<target>-<run>`, restored by prefix; unused entries expire after 7 days) and is
-minimised (`run.sh -m`, libFuzzer's `-merge=1`) by the scheduled Monday run. A crash fails the job and
+minimised (`run.sh -m`, libFuzzer's `-merge=1`) by every scheduled run. A crash fails the job and
 uploads `fuzz/artifacts` (the input and the log) as `fuzz-artifacts-<target>`.
 
 The `build` job then runs `check-instrumented.sh` (R213): a build step that ignored `CFLAGS` would leave

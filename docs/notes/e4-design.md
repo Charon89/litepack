@@ -196,7 +196,7 @@ New targets: `jpeg_reconstruct`; `jpeg_peel` and `deflate_analyse`, the compress
 `.github/workflows/fuzz.yml` today is one weekly job (`:12–13`) of 360 minutes at ≤ 1,200 s per target
 (`:27–38`). New: a `build` job compiles every target once; a `targets` job turns `fuzz/fuzz_targets/*.rs` into the
 matrix and fails when `fuzz/Cargo.toml`'s `[[bin]]` set or `fuzz/run.sh:18–20` differs; one job per target, 600 s
-nightly, 3,600 s on Mondays (decision (e)), flags as `fuzz/run.sh:37`. `foreign_libarchive` builds libarchive with
+nightly, 3,600 s on Mondays (decision (e); since 2026-12-20, D-185: 600 s every sixth day of the month), flags as `fuzz/run.sh:37`. `foreign_libarchive` builds libarchive with
 clang and `-fsanitize=fuzzer-no-link,address`. Corpus: `actions/cache` per target, restored by prefix (unused
 entries expire after 7 days, 10 GB per repository [GHC]), minimised on Mondays; seeds from
 `fuzz/seeds/<target>/`, the vectors and foreign fixtures; a crash input joins the seeds with its fix.

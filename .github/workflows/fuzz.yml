@@ -1,18 +1,20 @@
 name: Fuzz
 
 # Bounded libFuzzer runs of every fuzz target (fuzz/README.md), one job per target (E4-6, E8-1):
-# 600 s per target nightly, 3,600 s on Mondays (PLAN E4 decision (e), a budget the owner may
-# change), with a persistent corpus per target in the Actions cache, minimised on Mondays. A
+# 600 s per target every sixth day of the month (the 1st, 7th, 13th, 19th, 25th and 31st; D-185, the owner's
+# budget since 2026-12-20, which replaced the nightly 600 s and Monday 3,600 s of PLAN E4 decision (e)), with a
+# persistent corpus per target in the Actions cache, minimised by every scheduled run. The schedule never leaves
+# 7 days between runs, so a corpus is never evicted by the cache's 7 days without access. A
 # crash fails the run and uploads its input. scripts/memory-safety-statement.sh reads these runs.
 on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: "Seconds per target (1..3600; empty: 600, or 3600 on a Monday)"
+        description: "Seconds per target (1..3600; empty: 600)"
         type: string
         default: ""
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 */6 * *"
 
 permissions:
   contents: read
@@ -51,8 +53,6 @@ jobs:
           SECONDS_INPUT: ${{ inputs.seconds }}
         run: |
           set -euo pipefail
-          monday=0
-          [ "$(date -u +%u)" = 1 ] && monday=1
           if [ -n "$SECONDS_INPUT" ]; then
             case "$SECONDS_INPUT" in
               *[!0-9]*) echo "::error::seconds must be digits"; exit 1 ;;
@@ -61,14 +61,12 @@ jobs:
               echo "::error::seconds must be 1..3600"; exit 1
             fi
             secs="$SECONDS_INPUT"
-          elif [ "$monday" = 1 ]; then
-            secs=3600
           else
             secs=600
           fi
-          # The weekly run (the scheduled one on a Monday) minimises each corpus after fuzzing.
+          # Every scheduled run minimises each corpus after fuzzing (D-185).
           minimise=0
-          if [ "$monday" = 1 ] && [ "$GITHUB_EVENT_NAME" = schedule ]; then minimise=1; fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then minimise=1; fi
           echo "seconds=$secs minimise=$minimise"
           echo "seconds=$secs" >> "$GITHUB_OUTPUT"
           echo "minimise=$minimise" >> "$GITHUB_OUTPUT"
@@ -126,7 +124,7 @@ jobs:
     name: fuzz ${{ matrix.target }}
     needs: [targets, build]
     runs-on: ubuntu-24.04
-    # 3,600 s of fuzzing, the minimise pass and the cache.
+    # Up to 3,600 s of fuzzing (by hand), the minimise pass and the cache.
     timeout-minutes: 90
     strategy:
       fail-fast: false

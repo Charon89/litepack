@@ -1,6 +1,6 @@
 # Known open fuzz findings
 
-A target listed here fails the nightly run until its fix lands; it is not skipped. Its crashing
+A target listed here fails the scheduled run until its fix lands; it is not skipped. Its crashing
 input stays out of `seeds/` until the fix, and joins them with it.
 
 `.github/workflows/fuzz.yml` labels a failing target's job as this known finding only when the
