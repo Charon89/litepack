@@ -15,9 +15,10 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels that pull request's older runs (the shared runner queue was the
-# bottleneck on 2026-10-26); runs on main are never cancelled.
+# bottleneck on 2026-10-26); runs on main are never cancelled. A manual dispatch has a group of its own, so that
+# a rehearsal of one branch does not queue behind an older dispatch of the same branch.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
