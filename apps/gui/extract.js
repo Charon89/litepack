@@ -10,6 +10,7 @@
 // asked about once (Skip, Keep both, Replace, Cancel). Then progress with Cancel, and a result.
 
 import { announce, setPhase, trapTab } from "./a11y.js";
+import { dialogHead } from "./help.js";
 
 const GIB = 2 ** 30;
 const MIB = 2 ** 20;
@@ -48,6 +49,7 @@ export function createExtractor(env) {
       return dialog;
     }
     dialog = el("dialog", { class: "wizard", "aria-labelledby": "wizard-title", "aria-describedby": "wizard-body" });
+    dialog.dataset.help = "extract";
     trapTab(dialog);
     live = el("p", { role: "status", class: "sr-only" });
     // Never detached: phase() replaces the other children around it.
@@ -96,7 +98,7 @@ export function createExtractor(env) {
         first = b;
       }
     }
-    setPhase(d, live, el("h2", { id: "wizard-title", text: title }), el("div", { class: "wizard-body", id: "wizard-body" }, ...body), footer);
+    setPhase(d, live, dialogHead("extract", "wizard-title", title), el("div", { class: "wizard-body", id: "wizard-body" }, ...body), footer);
     announce(d, live);
     if (!d.open) {
       opener = document.activeElement;
