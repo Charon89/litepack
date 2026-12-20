@@ -137,7 +137,7 @@ foreach ($p in $a, $b, $t) {
     $leaf = Split-Path -Leaf $p
     Assert ((Sha $p) -ne $before[$p]) "$leaf changed"
     Assert ($signedLines -contains "$(Sha $p) *$leaf") "$leaf is on signed.sha256 with its new hash"
-    Assert (($ledgerLines | Where-Object { $_ -like "listed`t$($before[$p])`t$(Sha $p)`t*$leaf" }).Count -eq 1) "$leaf is in the ledger with its pre-hash and post-hash"
+    Assert (@($ledgerLines | Where-Object { $_ -like "listed`t$($before[$p])`t$(Sha $p)`t*$leaf" }).Count -eq 1) "$leaf is in the ledger with its pre-hash and post-hash"
     Assert ((Verify $p).Rc -eq 0) "signtool verify /pa passes on $leaf"
 }
 [void](Verify $a -Show)
