@@ -175,7 +175,8 @@ in `data\`. The allow-list names them one at a time (R313, from the first full d
 - The shell's display-string cache (MuiCache): the `Shell\MuiCache` key with
   `lpk-gui.exe`'s `ApplicationCompany` and `FriendlyAppName`, only under the run folder's path (`diff --run-folder`,
   which the job passes; by default `RUNNER_TEMP\portable-run\LitePack`), and `LangID`.
-- Explorer's UserAssist session counter and its Windows Terminal entry, which change on the runner on their own.
+- Explorer's UserAssist session counter and its Windows Terminal entry, which change on the runner on their own, and
+  its usage record of the GUI keyed by the GUI's AppUserModelID, `org.litepack.gui` (R415; added or changed only).
 - The WebView2 runtime's per-user records: the subtrees `HKCU\Software\Microsoft\EdgeWebView` and
   `HKCU\Software\Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` (the runtime's GUID), and
   nothing wider.
@@ -461,7 +462,11 @@ credential, no OIDC token and no cache. Every action is pinned by its 40-hex com
   from each runner's own records (R365, R372, R380, R388; R401, R404 and R406 for the verify jobs' first runs),
   never guessed. The windows-11-arm image, a client Windows with Store apps and Firefox, writes more on its own than
   windows-2025 does; each run so far showed a few records of its own (R406: the Start and Search client's WebView2
-  data and Firefox's background tasks; R407: the Widgets package's settings hive log). Windows' device census,
+  data and Firefox's background tasks; R407: the Widgets package's settings hive log). On windows-2025 the Start menu
+  host's settings hive log changed once while the installer added its shortcut (R413, run 50623496774), and the
+  image's Firefox ran its default-browser agent during a job, writing under its own `Mozilla` folders and key (R414,
+  run 50648227964; R406 had allowed only its background-task profiles). Explorer's usage record of the GUI keyed by
+  its AppUserModelID is allowed beside the one keyed by its path (R415, CI run 50648249637). Windows' device census,
   which records its scheduled run under `CurrentVersion\Census`, is allowed on both runners (R407). The signing checks and the upgrade from a previous public release are part 2's.
 
 **The assets.** For version `<v>`: `LitePack_<v>_x64-setup.exe` and `LitePack_<v>_arm64-setup.exe` (the bundler's
@@ -513,6 +518,28 @@ confirmed again on a signed installer.
 **A rehearsal.** Once the workflow is on `main`: `gh workflow run release.yml --ref main`, then
 `gh run list --workflow release.yml` and `gh run view <id>`. The artifacts (`unsigned-x64`, `unsigned-arm64`,
 `installers`) are kept for 7 days, `release-assets` for 14. They are unsigned test builds, not releases.
+
+## Accounts (E7-1)
+
+Status as of 2026-12-20, from PLAN's E7-1 and D-176. No Azure subscription, tenant, client or object ID, signing
+account name or endpoint is in the repository: they live only as secrets of the two GitHub environments and in the
+owner's Azure portal. (The profile name `litepack-test` is public already, in D-176, PLAN and STATUS.)
+
+| Item | Status | Notes |
+|---|---|---|
+| Signing identity | Done (D-176) | The owner's existing Azure Artifact Signing identity validation: individual, Public Trust, Canada, valid to 2027-11-28 (renew before it lapses). Production signs with its Public Trust profile; the `litepack-test` Public Trust Test profile serves rehearsals. No OV certificate. A company formed later for a sold Pro edition needs a new validation. |
+| Publisher name | Done | Approved: `Dmytro Andriushchenko`, as the certificate shows it (D-176 (4); the verifier's pinned subject in `scripts/signing-identity-rehearsal.json`). |
+| Entra apps | Done | Two single-tenant app registrations, `litepack-release` and `litepack-rehearsal`; no secret, certificate or API permission. |
+| GitHub environments | Done | `release`: the owner as required reviewer, deployment policy tags `v*` only. `rehearsal`: no reviewer, branches only, no tags. Six secrets each (client, tenant and subscription IDs, endpoint, account and profile names). |
+| Rehearsal federated credential and signer role | Done | Written from the subject a run prints; the Certificate Profile Signer role on the test profile only. Rehearsals 50614098519 and 50619137555 signed and verified (D-182). |
+| `release` federated credential and signer role | Waiting for E7-3 part 2b | Written only after part 2b's conditions (D-182) are met; the role on the production profile only. |
+| `v*` tag ruleset | Done 2026-12-20 | The ruleset restricts creating, moving (updating) and deleting `v*` tags to the repository administrator (D-182 condition 10). |
+| Product name and package identity | Open | Fixed before E6-3 and E7-4 (the installer's and the package's identifiers). |
+| Trademark search | Open | The owner's; pending with the product name. |
+| Microsoft Store account | Open | Not created. Needs the publisher name and package identity first. |
+| minisign key pair | Open | Generated by the owner offline; the public key is committed (it replaces the updater's placeholder `pubkey`, E7-7) and the secret key never enters git. Acceptance: `git log --all -S` for the secret-key header, plain and base64 (as Tauri's signer writes it), finds nothing. |
+| Export-control note | Drafted | `docs/notes/export-control.md`; a note, not legal advice, with a list of points for the owner to confirm. |
+| Signed test file and its `signtool verify` output | Open | A file signed with the production profile, the verify output committed (no certificate material). Production signing has not happened yet; `scripts/signing-identity.json` stays unpinned until it does. |
 
 ## Signing (E7-3)
 

@@ -211,7 +211,32 @@ FIREFOX_BACKGROUND_TASKS = r"%APPDATA%\Mozilla\Firefox\Background Tasks Profiles
 # census recording its scheduled run for the user, and the Widgets package's settings hive log beside its Helium ones.
 CENSUS = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Census"
 WEBEXPERIENCE_SETTINGS = r"%LOCALAPPDATA%\Packages\MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy\Settings"
+# R413 (release.yml run 50623496774's verify-x64, job 156216146672, windows-2025, on main at b6a4d53): the Start menu
+# host's settings hive log, first seen changed between the snapshot before the install and the one after the installed
+# GUI, the window in which the installer adds its Start menu shortcut; the only entry not allowed after the uninstall.
+STARTMENU_SETTINGS = r"%LOCALAPPDATA%\Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\Settings"
+# R414 (release.yml run 50648227964's verify-x64, job 156294062388, windows-2025): the runner image's Firefox ran its
+# scheduled default-browser agent (`firefox.exe --backgroundtask`) during the job and wrote its own trees, profiles.ini,
+# crash reports, pending pings and its launcher keys; R406 allowed only the background-task profiles it wrote on
+# windows-11-arm. Mozilla's own folders and key, nothing beside them.
+MOZILLA_ROAMING = r"%APPDATA%\Mozilla"
+MOZILLA_LOCAL = r"%LOCALAPPDATA%\Mozilla"
+MOZILLA_KEY = r"HKCU\Software\Mozilla"
+# Not Firefox's own: where other programs register with Firefox (native messaging), and anything named for LitePack.
+MOZILLA_EXCEPT = r"\\NativeMessagingHosts(\\|$)|litepack|ycx-|yvgrcnpx"
+# R415 (ci.yml run 50648249637's installer job, job 156283672022, windows-2025): Explorer's usage record of the GUI
+# keyed by its AppUserModelID, org.litepack.gui (ROT13 below), beside the one keyed by the program's path that the
+# allow-list already has ({run13}); Explorer keeps these after a program is uninstalled.
+USERASSIST_LITEPACK_AUMID = "bet.yvgrcnpx.thv"
 ALLOW = [
+    # R415.
+    {"kind": "value", "path": USERASSIST_COUNT, "name": USERASSIST_LITEPACK_AUMID, "signs": "+~",
+     "reason": "Explorer's usage record (UserAssist) of the GUI keyed by its AppUserModelID, org.litepack.gui "
+               "(ROT13), which Explorer keeps after an uninstall as for any program (R415, CI run 50648249637)"},
+    # R413.
+    {"kind": "file-changed-pattern", "path": STARTMENU_SETTINGS, "name": r"settings\.dat\.LOG[12]",
+     "reason": "the Start menu host's own settings hive log, which Windows rewrites when the Start menu changes, "
+               "as when the installer adds its shortcut (R413, release.yml run 50623496774)"},
     # R407.
     {"kind": "key", "path": CENSUS,
      "reason": "Windows' device census (its scheduled Census task) recording its last run for the user; LitePack "
@@ -227,6 +252,15 @@ ALLOW = [
      "reason": "Firefox's background tasks (its default-browser agent, a scheduled task of the runner image's "
                "Firefox), which rewrite their own profiles; LitePack writes nothing there (R406, CI run "
                "43746466112)"},
+    # R414.
+    {"kind": "file", "path": MOZILLA_ROAMING, "except": MOZILLA_EXCEPT,
+     "reason": "the runner image's Firefox, whose scheduled default-browser agent writes its own profile list, "
+               "crash reports and pings; LitePack writes nothing under Mozilla (R414, release.yml run 50648227964)"},
+    {"kind": "file", "path": MOZILLA_LOCAL, "except": MOZILLA_EXCEPT,
+     "reason": "the runner image's Firefox's local folder, made by its default-browser agent (R414)"},
+    {"kind": "key", "path": MOZILLA_KEY, "except": MOZILLA_EXCEPT,
+     "reason": "the runner image's Firefox's own registry key (its launcher and default-browser agent records, "
+               "R414)"},
     # R401.
     {"kind": "key", "path": SECURITY_MAINTENANCE,
      "reason": "Windows' Security and Maintenance setting up its checks for a user on its own schedule; LitePack "
@@ -676,6 +710,8 @@ def allowed(kind, path, name, sign, after, run=None, unreadable=False):
         return None
     for a in ALLOW:
         if "signs" in a and sign not in a["signs"]:
+            continue
+        if "except" in a and re.search(a["except"], path + "\\" + (name or ""), re.IGNORECASE):
             continue
         if a["kind"] == "file" and kind == "file" and under(path, a["path"]):
             return a["reason"]
@@ -2011,6 +2047,16 @@ class Tests(unittest.TestCase):
                            ("key", CURRENT_VERSION + r"\Action Center")):
             self.assertIsNone(allowed(kind, path, "x", "+", snap()), path)
 
+    def test_r413_the_start_menu_hosts_settings_log_changed_and_its_siblings_not(self):
+        for leaf in ("settings.dat.LOG2", "settings.dat.LOG1", "Settings.dat.log2"):
+            self.assertIn("R413", allowed("file", STARTMENU_SETTINGS + "\\" + leaf, None, "~", snap()) or "", leaf)
+        sm = STARTMENU_SETTINGS
+        misses = [("+", sm + r"\settings.dat.LOG2"), ("-", sm + r"\settings.dat.LOG1"),
+                  ("~", sm + r"\settings.dat"), ("~", sm + r"\settings.dat.LOG3"),
+                  ("~", sm + r"\Sub\settings.dat.LOG1"), ("~", sm.rsplit("\\", 1)[0] + r"\settings.dat.LOG1")]
+        for sign, path in misses:
+            self.assertIsNone(allowed("file", path, None, sign, snap()), (sign, path))
+
     def test_r407_the_device_census_and_the_widgets_settings_log_and_their_siblings(self):
         for sign in "+~-":
             self.assertIn("R407", allowed("key", CENSUS, None, sign, snap()) or "")
@@ -2039,14 +2085,51 @@ class Tests(unittest.TestCase):
         cbs = CBS_WEBVIEW.rsplit("\\", 1)[0]
         misses = [cbs + r"\Other\x.json", cbs + r"\EBWebViewX\x.json",
                   CBS_WEBVIEW.replace("Client.CBS", "Client.CBSX") + r"\x.json",
-                  r"%APPDATA%\Mozilla\Firefox\Profiles\abc.default\prefs.js",
-                  FIREFOX_BACKGROUND_TASKS + "X" + r"\prefs.js",
                   r"%LOCALAPPDATA%\org.litepack.gui\EBWebView\Local State"]
         for path in misses:
             self.assertIsNone(allowed("file", path, None, "+", snap()), path)
-        # A registry path under the same names is not a file: nothing excuses it.
-        self.assertIsNone(allowed("key", r"HKCU\Software\Mozilla\Firefox\Background Tasks Profiles", None, "+",
+        # A registry path under a file allowance's name is not a file: nothing excuses it.
+        self.assertIsNone(allowed("key", CBS_WEBVIEW.replace("%LOCALAPPDATA%", r"HKCU\Software"), None, "+", snap()))
+        self.assertIsNone(allowed("key", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Packages", None, "+",
                                   snap()))
+        # R414 allows Mozilla's own trees, the profiles R406 left out included.
+        self.assertIn("R414", allowed("file", r"%APPDATA%\Mozilla\Firefox\Profiles\abc.default\prefs.js", None, "+",
+                                      snap()) or "")
+
+    def test_r414_firefoxs_own_trees_and_r415_the_guis_aumid_usage_record_and_their_siblings(self):
+        hits = [("file", MOZILLA_ROAMING, None), ("file", MOZILLA_ROAMING + r"\Firefox\profiles.ini", None),
+                ("file", MOZILLA_ROAMING + r"\Firefox\Crash Reports\crash_helper_server-release.log", None),
+                ("file", MOZILLA_ROAMING + r"\Firefox\Pending Pings", None), ("file", MOZILLA_LOCAL + r"\Firefox", None),
+                ("key", MOZILLA_KEY, None), ("key", MOZILLA_KEY + r"\Firefox\Launcher", None),
+                ("value", MOZILLA_KEY + r"\Firefox\Default Browser Agent", "LastPingSentAt")]
+        for sign in "+~-":
+            for kind, path, name in hits:
+                self.assertIn("R414", allowed(kind, path, name, sign, snap()) or "", (sign, kind, path))
+        misses = [("file", r"%APPDATA%\MozillaX\Firefox\profiles.ini", None),
+                  ("file", r"%APPDATA%\Mozilla.ini", None), ("file", r"%PROGRAMDATA%\Mozilla\x", None),
+                  ("file", r"%LOCALAPPDATA%\MozillaX", None), ("key", r"HKCU\Software\MozillaX", None),
+                  ("key", r"HKCU\Software\Classes\Mozilla", None), ("file", FIREFOX_BACKGROUND_TASKS.replace(
+                      "%APPDATA%", "%LOCALAPPDATA%\\Temp") + r"\prefs.js", None)]
+        for kind, path, name in misses:
+            self.assertIsNone(allowed(kind, path, name, "+", snap()), (kind, path))
+        for sign in "+~":
+            self.assertIn("R415", allowed("value", USERASSIST_COUNT, "bet.yvgrcnpx.thv", sign, snap()) or "")
+        self.assertEqual(rot13("bet.yvgrcnpx.thv"), "org.litepack.gui")
+        for kind, path, name in (("key", MOZILLA_KEY + r"\NativeMessagingHosts\org.litepack.gui", None),
+                                 ("value", MOZILLA_KEY + r"\NativeMessagingHosts\x", "(default)"),
+                                 ("key", MOZILLA_KEY + r"\NativeMessagingHosts", None),
+                                 ("file", MOZILLA_ROAMING + r"\LitePack.json", None),
+                                 ("file", MOZILLA_LOCAL + r"\Firefox\litepack\x", None),
+                                 ("value", MOZILLA_KEY + r"\Firefox\Launcher", r"C:\x\LitePack\lpk-gui.exe|Image")):
+            for sign in "+~-":
+                self.assertIsNone(allowed(kind, path, name, sign, snap()), (sign, kind, path, name))
+        self.assertIsNone(allowed("value", USERASSIST_COUNT, "bet.yvgrcnpx.thv", "-", snap()))
+        conf = json.loads((Path(__file__).resolve().parents[1] / "crates" / "lpk-gui" / "tauri.conf.json")
+                          .read_text(encoding="utf-8"))
+        self.assertEqual(rot13(USERASSIST_LITEPACK_AUMID), conf["identifier"])
+        for name in ("bet.yvgrcnpx.thvk", "bet.yvgrcnpx", "org.litepack.gui", "bet.yvgrcnpx.thv.rkr"):
+            self.assertIsNone(allowed("value", USERASSIST_COUNT, name, "+", snap()), name)
+        self.assertIsNone(allowed("value", USERASSIST_COUNT + "X", "bet.yvgrcnpx.thv", "+", snap()))
 
     def test_r401_the_widgets_hive_logs_and_explorers_startup_log_changed_only(self):
         for leaf in ("UserClasses.dat.LOG2", "User.dat.LOG2", "User.dat.LOG1", "userclasses.dat.log1"):
