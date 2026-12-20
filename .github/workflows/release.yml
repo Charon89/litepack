@@ -50,6 +50,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # PROBE (removed before the part ends): what does an empty environment expression do?
+  probe-env:
+    name: probe empty environment
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ github.event_name == 'push' && 'rehearsal' || '' }}
+    steps:
+      - run: echo "probe ran; environment expression was empty"
+
   # The versions agree, the release is not releasable yet (unsigned, the updater key a placeholder), and this file
   # pins every action by SHA with read-only permissions.
   preflight:
