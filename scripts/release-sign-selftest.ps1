@@ -310,7 +310,7 @@ Copy-Item -LiteralPath $signedList -Destination $listWithN
 $good = Join-Path $Work 'assets-good'
 Zip $good $zipName @($a, $b, $t)
 $r = Verifier $good $signedList $subject
-Assert ($r.Rc -eq 0 -and $r.Out -match '3 PEs checked') 'verifier passes on a signed set inside a zip'
+Assert ($r.Rc -eq 0 -and $r.Out -match '3 PEs and packages checked') 'verifier passes on a signed set inside a zip'
 
 $unsignedDir = Join-Path $Work 'assets-unsigned'
 Zip $unsignedDir $zipName @($a, $u)
