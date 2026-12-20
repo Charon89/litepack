@@ -61,6 +61,10 @@ jobs:
       - name: weekly speed script tests
         shell: bash
         run: bash scripts/e8-3-weekly-test.sh
+      # The Fuzz workflow's llvm-symbolizer step must never fail a night: its selection logic on fake executables.
+      - name: fuzz symbolizer step tests
+        shell: bash
+        run: bash scripts/fuzz-symbolizer-test.sh
       # E6-6: the extraction test hooks stay out of the release lpk (D-99 (8)).
       - name: No test hooks in the release build
         shell: bash
