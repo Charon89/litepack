@@ -1437,6 +1437,14 @@ impl FsOut {
     }
 }
 
+impl Drop for FsOut {
+    /// A file still open here was never finished (an error that skipped [`Out::abort`], or a
+    /// panic unwinding through the extraction): remove it; the panic goes on.
+    fn drop(&mut self) {
+        Out::abort(self);
+    }
+}
+
 impl Out for FsOut {
     fn prepare(&mut self, mkdirs: &[PathBuf], links: &[Link]) -> Result<(), CoreError> {
         let mut tree = make_dirs(&self.dir, mkdirs)?;

@@ -1201,6 +1201,10 @@ fn recovery_records_repair_a_damaged_archive() {
     // The copy must not exist already.
     let r = run(&["repair", arch.to_str().unwrap(), fixed.to_str().unwrap()]);
     assert_eq!(r.status.code(), Some(2));
+    assert!(
+        fs::read(&fixed).unwrap() == good,
+        "the existing copy was touched or removed"
+    );
     // The damaged archive is still refused by `x`: no silent repair on extraction.
     let out2 = work.path().join("out2");
     let x = run(&["x", arch.to_str().unwrap(), out2.to_str().unwrap()]);

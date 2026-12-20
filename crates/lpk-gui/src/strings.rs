@@ -49,4 +49,63 @@ mod tests {
         assert_eq!(table().len(), m.len());
         assert_eq!(get("app.title"), "LitePack");
     }
+
+    /// Every object key met while parsing, at any level; `dups` collects repeats.
+    struct Keys<'a>(&'a std::cell::RefCell<Vec<String>>);
+
+    impl<'de> serde::de::DeserializeSeed<'de> for Keys<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+
+    impl<'de> serde::de::Visitor<'de> for Keys<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<(), A::Error> {
+            while a.next_element_seed(Keys(self.0))?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<(), A::Error> {
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some(k) = a.next_key::<String>()? {
+                if !seen.insert(k.clone()) {
+                    self.0.borrow_mut().push(k);
+                }
+                a.next_value_seed(Keys(self.0))?;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn no_key_is_defined_twice() {
+        let dups = std::cell::RefCell::new(Vec::new());
+        let mut de = serde_json::Deserializer::from_str(EN);
+        serde::de::DeserializeSeed::deserialize(Keys(&dups), &mut de).unwrap();
+        de.end().unwrap();
+        let dups = dups.into_inner();
+        assert!(dups.is_empty(), "duplicate keys in en.json: {dups:?}");
+    }
 }
