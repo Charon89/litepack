@@ -337,7 +337,8 @@ export function createMaintainer(env) {
       [t("maintain.close"), closeDialog, "cancel"],
     ];
     phase(title, [box, note], buttons);
-    const rollbackButton = dialog.querySelectorAll("button")[1];
+    // The footer's buttons only: the help button of the header comes first in the dialog.
+    const rollbackButton = dialog.querySelectorAll(".wizard-buttons button")[1];
     const sync = () => {
       const blocked = view || chosen === latest;
       rollbackButton.disabled = blocked;
