@@ -42,3 +42,41 @@ fn the_gui_deny_policy_duplicates_the_main_one() {
     // No other top-level table on either side.
     assert_eq!(keys(&main), keys(&gui));
 }
+
+/// The ids in `[advisories] ignore` are crate-wide (cargo-deny has no per-version allow), so the
+/// RUSTSEC-2026-0594 ignore must not hide a vulnerable `cookie`: the only version the ignore is
+/// meant for is 0.16.2 (a dev-only `webdriver`, `private` feature off); every other one must be
+/// patched (>= 0.18.3).
+fn vulnerable_cookies(lock_text: &str) -> Vec<String> {
+    let lock: toml::Table = lock_text.parse().unwrap();
+    let mut bad = Vec::new();
+    for p in lock["package"].as_array().unwrap() {
+        if p["name"].as_str() != Some("cookie") {
+            continue;
+        }
+        let v = p["version"].as_str().unwrap();
+        let nums: Vec<u64> = v.split('.').map(|n| n.parse().unwrap()).collect();
+        let ok = v == "0.16.2" || nums >= vec![0, 18, 3];
+        if !ok {
+            bad.push(v.to_string());
+        }
+    }
+    bad
+}
+
+#[test]
+fn the_cookie_ignore_hides_only_the_known_dev_only_version() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lock = std::fs::read_to_string(dir.join("../../Cargo.lock")).unwrap();
+    let bad = vulnerable_cookies(&lock);
+    assert!(
+        bad.is_empty(),
+        "cookie {bad:?} in Cargo.lock: the RUSTSEC-2026-0594 ignore in deny.toml would hide a vulnerable cookie (only 0.16.2 or >= 0.18.3 may appear)"
+    );
+}
+
+#[test]
+fn the_cookie_check_catches_a_vulnerable_version() {
+    let lock = "[[package]]\nname = \"cookie\"\nversion = \"0.18.2\"\n\n[[package]]\nname = \"cookie\"\nversion = \"0.16.2\"\n\n[[package]]\nname = \"cookie\"\nversion = \"0.18.3\"\n";
+    assert_eq!(vulnerable_cookies(lock), ["0.18.2"]);
+}
