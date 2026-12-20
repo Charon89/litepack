@@ -13,11 +13,17 @@ Part 1 of E7-2 signs nothing, so this part never prints `releasable: yes`.
 
 `workflow`: every `uses:` is `owner/repo[/path]@<40 hex>` with the tag in a trailing comment (`# v6.0.0`); the
 top-level `permissions:` is `contents: read` and nothing else (and so is any job's own `permissions:`); no
-`environment:` key, no `secrets.` and no `id-token` on any line, comments included, with one exception (E7-3 part 2a):
-the signing job `package` may hold the environment expression
-`${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}` and nothing else (the `release` environment
-is part 2b's), `secrets.` references to the six Azure and Artifact Signing names of SIGNING_SECRETS, and the
-permissions `contents: read` with `id-token: write`; comment lines in that job are not checked for these three. A small line-based reader, not a
+`environment:` key, no `secrets.` and no `id-token` on any (non-comment) line, with one exception (E7-3 part 2b-1):
+the signing job `sign` may hold the environment expression
+`${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}` and nothing else (the `release` environment
+is part 2b-2's), `secrets.` references to the six Azure and Artifact Signing names of SIGNING_SECRETS, and the
+permissions `contents: read` with `id-token: write`. On release.yml it also requires:
+the `preflight` job's output `mode: ${{ steps.mode.outputs.mode }}` and a step `id: mode`; `sign`'s own line
+`if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}`; no `github.event_name` in any job but `preflight` (the mode is
+keyed once, there); every step that mentions `e7-test-root.py` has the line `if: needs.preflight.outputs.mode ==
+'rehearsal'`; the rehearsal identity file appears only on a `rehearsal) identity=...;;` line of a step that has
+`case "$MODE" in` and `MODE: ${{ needs.preflight.outputs.mode }}`; every verifier call with `--identity` passes
+`--mode "$MODE"`; and `--allow-unpinned` appears nowhere. A small line-based reader, not a
 YAML parser (the standard library has none, and the rules are about lines): it reads keys by their indentation and
 does not follow anchors, flow mappings or multi-document files, which release.yml does not use.
 
@@ -35,8 +41,14 @@ PLACEHOLDER_RE = re.compile(r'pub const PLACEHOLDER_KEY: &str = "([^"]*)";')
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<value>[^\s#]+)\s*(?:#\s*(?P<comment>.*))?$")
 PINNED_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 TAG_RE = re.compile(r"^v\d+(?:\.\d+)*\S*$")
-SIGNING_JOB = "package"
-SIGNING_ENVIRONMENT = "environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}"
+SIGNING_JOB = "sign"
+MODE_JOB = "preflight"
+SIGNING_ENVIRONMENT = "environment: ${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}"
+SIGNING_IF = "if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}"
+MODE_OUTPUT = "mode: ${{ steps.mode.outputs.mode }}"
+REHEARSAL_IF = "if: needs.preflight.outputs.mode == 'rehearsal'"
+MODE_ENV = "MODE: ${{ needs.preflight.outputs.mode }}"
+IDENTITY_LINE = re.compile(r"^rehearsal\) identity=scripts/signing-identity-rehearsal\.json ;;$")
 SIGNING_SECRETS = {"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "ARTIFACT_SIGNING_ENDPOINT",
                    "ARTIFACT_SIGNING_ACCOUNT", "ARTIFACT_SIGNING_PROFILE"}
 FORBIDDEN = [
@@ -138,7 +150,7 @@ def check_workflow(path):
         for pattern, what in FORBIDDEN:
             if not pattern.search(line):
                 continue
-            if in_signing and line.lstrip().startswith("#"):
+            if line.lstrip().startswith("#"):
                 continue
             if in_signing and what.startswith("an `environment:`") and line.strip() == SIGNING_ENVIRONMENT:
                 continue
@@ -169,7 +181,68 @@ def check_workflow(path):
             errors.append(f"{path}:{n}: a permissions block that is not `contents: read` alone")
     if uses == 0:
         errors.append(f"{path}: no `uses:` line (is this a workflow?)")
+    if Path(path).name == "release.yml":
+        errors += release_rules(path, lines, jobs)
     return [f"workflow: {path}: {uses} uses: lines pinned, permissions contents: read, environment, secrets and id-token only in the signing job"], errors
+
+
+def steps_of(lines, jobs):
+    """[(job, first line number, [(line number, text)])] per step: a step starts at a `      - ` line (six spaces)."""
+    out = []
+    for n, line in enumerate(lines, 1):
+        if jobs[n - 1] is None:
+            continue
+        if re.match(r"^      - ", line):
+            out.append((jobs[n - 1], n, [(n, line)]))
+        elif out and out[-1][0] == jobs[n - 1] and (not line.strip() or line.startswith("        ") or line.lstrip().startswith("#")):
+            out[-1][2].append((n, line))
+    return out
+
+
+def release_rules(path, lines, jobs):
+    """The mode and the signing job (E7-3 part 2b-1): see the module docstring."""
+    errors = []
+    code = [(n, l) for n, l in enumerate(lines, 1) if not l.lstrip().startswith("#")]
+    stripped = {n: l.strip() for n, l in code}
+    names = set(j for j in jobs if j)
+    if SIGNING_JOB not in names:
+        errors.append(f"{path}: no `{SIGNING_JOB}` job")
+    if MODE_JOB not in names:
+        errors.append(f"{path}: no `{MODE_JOB}` job")
+    # The mode output and its step, in the preflight job.
+    pre = [stripped[n] for n, _ in code if jobs[n - 1] == MODE_JOB]
+    if MODE_OUTPUT not in pre:
+        errors.append(f"{path}: the {MODE_JOB} job lacks the output line `{MODE_OUTPUT}`")
+    if not any(re.match(r"^(- )?id: mode$", x) for x in pre):
+        errors.append(f"{path}: the {MODE_JOB} job has no step `id: mode`")
+    # The signing job runs in the rehearsal mode alone.
+    sign = [stripped[n] for n, _ in code if jobs[n - 1] == SIGNING_JOB]
+    if SIGNING_JOB in names and SIGNING_IF not in sign:
+        errors.append(f"{path}: the {SIGNING_JOB} job lacks the line `{SIGNING_IF}`")
+    if SIGNING_JOB in names and SIGNING_ENVIRONMENT not in sign:
+        errors.append(f"{path}: the {SIGNING_JOB} job lacks the line `{SIGNING_ENVIRONMENT}`")
+    # The event is tested once, in the mode step.
+    for n, l in code:
+        if "github.event_name" in l and jobs[n - 1] not in (MODE_JOB, None):
+            errors.append(f"{path}:{n}: `github.event_name` outside the {MODE_JOB} job (the mode is keyed once): {l.strip()}")
+        if "--allow-unpinned" in l:
+            errors.append(f"{path}:{n}: `--allow-unpinned` in a release workflow: {l.strip()}")
+    # Steps: the test root and the rehearsal identity belong to the rehearsal mode.
+    for job, first, body in steps_of(lines, jobs):
+        text = [(n, l.strip()) for n, l in body if not l.lstrip().startswith("#")]
+        flat = [t for _, t in text]
+        if any("e7-test-root.py" in t for t in flat) and REHEARSAL_IF not in flat:
+            errors.append(f"{path}:{first}: a step that uses e7-test-root.py lacks `{REHEARSAL_IF}`")
+        for n, t in text:
+            if "signing-identity-rehearsal.json" in t:
+                if not IDENTITY_LINE.match(t):
+                    errors.append(f"{path}:{n}: the rehearsal identity file outside a `rehearsal) identity=... ;;` line: {t}")
+                if 'case "$MODE" in' not in flat or MODE_ENV not in flat:
+                    errors.append(f"{path}:{n}: the rehearsal identity is chosen in a step without `case \"$MODE\" in` and `{MODE_ENV}`")
+        joined = " ".join(flat)
+        if "e7-verify-signatures.py" in joined and "--identity" in joined and '--mode "$MODE"' not in joined:
+            errors.append(f"{path}:{first}: a verifier call with --identity lacks `--mode \"$MODE\"`")
+    return errors
 
 
 def run(lines_errors):
@@ -215,6 +288,55 @@ jobs:
       - run: echo "${{ github.sha }}"
 """
 
+RELEASE = """\
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v6.0.1
+      - name: The mode
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+        run: echo "mode=rehearsal" >> "$GITHUB_OUTPUT"
+  sign:
+    runs-on: ubuntu-24.04
+    needs: [preflight]
+    if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}
+    environment: ${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: echo ok
+        env:
+          X: ${{ secrets.AZURE_CLIENT_ID }}
+  assemble:
+    runs-on: ubuntu-24.04
+    needs: [preflight, sign]
+    steps:
+      - name: Test root
+        if: needs.preflight.outputs.mode == 'rehearsal'
+        run: python -I scripts/e7-test-root.py x
+      - name: Verify
+        env:
+          MODE: ${{ needs.preflight.outputs.mode }}
+        run: |
+          case "$MODE" in
+            rehearsal) identity=scripts/signing-identity-rehearsal.json ;;
+            release) identity=scripts/signing-identity.json ;;
+          esac
+          python -I scripts/e7-verify-signatures.py d --identity "$identity" --mode "$MODE"
+          echo verified
+"""
+
 
 def self_test():
     failures = []
@@ -249,14 +371,15 @@ def self_test():
             ("OIDC", GOOD.replace("    permissions:\n      contents: read", "    permissions:\n      contents: read\n      id-token: write"), "id-token"),
         ]
         sign_job = (
-            "  package:\n    runs-on: ubuntu-24.04\n    environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}\n"
+            "  sign:\n    runs-on: ubuntu-24.04\n    environment: ${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}\n"
             "    permissions:\n      contents: read\n      id-token: write\n    steps:\n      - run: echo ok\n"
             "        env:\n          X: ${{ secrets.AZURE_CLIENT_ID }}\n")
         check("the signing job as part 2a allows it passes", wf(GOOD + sign_job, "signing") == [])
         for name, text, expect in [
             ("the release environment in the signing job", (GOOD + sign_job).replace("'rehearsal'", "'release'"), "environment"),
             ("another secret in the signing job", (GOOD + sign_job).replace("AZURE_CLIENT_ID", "OTHER"), "secrets."),
-            ("id-token in another job", GOOD + sign_job.replace("package", "other"), "id-token"),
+            ("id-token in another job", GOOD + sign_job.replace("sign:", "other:"), "id-token"),
+            ("the part 2a environment expression", (GOOD + sign_job).replace("needs.preflight.outputs.mode", "github.event_name"), "environment"),
             ("a signing job without id-token write", (GOOD + sign_job).replace("      id-token: write\n", ""), "permissions block"),
             ("an extra permission in the signing job", (GOOD + sign_job).replace("id-token: write", "id-token: write\n      packages: write"), "permissions block"),
         ]:
@@ -264,6 +387,42 @@ def self_test():
             check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
         for name, text, expect in cases:
             errs = wf(text, name.replace(" ", "-").replace("'", ""))
+            check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
+
+
+        # E7-3 part 2b-1: the mode keyed once, the signing job, the test root and the rehearsal identity.
+        rel_dir = t / "release"
+        rel_dir.mkdir()
+
+        def rel(text):
+            q = rel_dir / "release.yml"
+            q.write_text(text, encoding="utf-8")
+            return check_workflow(q)[1]
+
+        check("a release workflow with the mode keyed once passes", rel(RELEASE) == [])
+        for name, text, expect in [
+            ("a changed mode output", RELEASE.replace("mode: ${{ steps.mode.outputs.mode }}", "mode: rehearsal"), "output line"),
+            ("a preflight without the mode step", RELEASE.replace("id: mode", "id: other"), "no step `id: mode`"),
+            ("the sign job without its if", RELEASE.replace("    if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}\n", ""), "lacks the line `if:"),
+            ("the sign job's if on the event", RELEASE.replace("    if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}", "    if: ${{ github.event_name == 'workflow_dispatch' }}"), "lacks the line `if:"),
+            ("the sign job's environment on the event",
+             RELEASE.replace("environment: ${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}",
+                             "environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}"), "environment"),
+            ("the sign job's environment for a release", RELEASE.replace("&& 'rehearsal' || ''", "&& 'rehearsal' || 'release'"), "environment"),
+            ("the event tested in another job", RELEASE.replace("echo verified", "echo ${{ github.event_name }}"), "keyed once"),
+            ("the test root without the rehearsal condition", RELEASE.replace("        if: needs.preflight.outputs.mode == 'rehearsal'\n", ""), "e7-test-root.py lacks"),
+            ("the test root under SIGN", RELEASE.replace("if: needs.preflight.outputs.mode == 'rehearsal'", "if: env.SIGN == '1'"), "e7-test-root.py lacks"),
+            ("the rehearsal identity chosen without the mode",
+             RELEASE.replace("rehearsal) identity=scripts/signing-identity-rehearsal.json ;;", "identity=scripts/signing-identity-rehearsal.json"), "outside a"),
+            ("the identity case without MODE", RELEASE.replace('case "$MODE" in', 'case "$X" in'), "chosen in a step without"),
+            ("the verifier without --mode", RELEASE.replace(' --mode "$MODE"', ""), "lacks `--mode"),
+            ("--allow-unpinned", RELEASE.replace("--identity", "--allow-unpinned --identity"), "--allow-unpinned"),
+            ("id-token in another job", RELEASE.replace("  assemble:\n    runs-on: ubuntu-24.04\n", "  assemble:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      id-token: write\n"), "permissions block"),
+            ("an environment in another job", RELEASE.replace("  assemble:\n    runs-on: ubuntu-24.04\n", "  assemble:\n    runs-on: ubuntu-24.04\n    environment: rehearsal\n"), "environment"),
+            ("a secret in another job", RELEASE.replace("echo verified", "echo ${{ secrets.AZURE_CLIENT_ID }}"), "secrets."),
+            ("no sign job", RELEASE.replace("  sign:", "  signx:"), "no `sign` job"),
+        ]:
+            errs = rel(text)
             check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
 
         def repo(version="0.0.1", workers="0.0.1", tauri="0.0.1", shell="0.0.1", key="PLACE"):

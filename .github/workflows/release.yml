@@ -61,8 +61,31 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       timestamp: ${{ steps.version.outputs.timestamp }}
+      mode: ${{ steps.mode.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The mode, keyed once: every later signing choice (the `sign` job and its environment, the signing steps, the test
+      # root, the identity file) derives from this output alone, and no other job tests the event. unsigned: a push or a
+      # pull_request. rehearsal: a workflow_dispatch run on a branch (the `rehearsal` environment admits no tag). Part
+      # 2b-2 adds `release` for a `v*` tag; a tag can never resolve to `rehearsal`.
+      - name: The mode (unsigned | rehearsal)
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            push|pull_request) mode=unsigned ;;
+            workflow_dispatch)
+              case "$REF" in
+                refs/tags/*) echo "a tag never resolves to rehearsal ($REF)"; exit 1 ;;
+              esac
+              mode=rehearsal ;;
+            *) echo "no mode for the event $EVENT"; exit 1 ;;
+          esac
+          echo "mode: $mode (event $EVENT)"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13.7"
@@ -263,53 +286,71 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Both installers from the build jobs' binaries: `cargo tauri bundle` compiles nothing; the GUI goes where the
-  # bundler looks for it, the overlay (scripts/e7-nsis-overlay.py) names the other PEs in the downloaded artifact and
-  # the architecture's hooks file. --no-binary-patching: the installed lpk-gui.exe is the built one (checked below
-  # through 7-Zip, and after the ARM64 install). The NSIS the tools job fetched and checked is put where the bundler looks, and the bundle step fails if the bundler downloads or changes anything.
-  package:
-    name: NSIS installers (windows-2025)
+  # E7-3 part 2b-1: the one job with a cloud identity (`id-token: write`, the `rehearsal` environment), and the only
+  # job that has the signing secrets. It does only what needs the credential: check its downloads, print the OIDC
+  # subject, log in, sign the PEs, bundle the two installers with the signer as `signCommand`, clear the Azure session,
+  # check what it uploads for the signing metadata, and upload the signed PEs, the installers, the ledgers and the
+  # pre-sign copies, each list's SHA-256 a job output. Everything after the bundle is in `package`, which has no
+  # credential and checks every download against these outputs. Nothing is downloaded or compiled here: the Python and
+  # the cargo are the runner image's (found by path, never installed), RUSTUP_TOOLCHAIN=stable beats rust-toolchain.toml
+  # and RUSTUP_AUTO_INSTALL=0 with CARGO_NET_OFFLINE=true make a missing toolchain or a fetch fail; cargo-tauri.exe is
+  # the tools job's, called by path. `tauri bundle` runs `cargo metadata --no-deps --format-version 1` and, without
+  # --target, `rustc -vV` (tauri-cli 2.12.4, crates/tauri-cli/src/interface/rust.rs); it compiles nothing. It runs only in
+  # `rehearsal` mode (part 2b-2 adds `release`): an unsigned run never reaches it.
+  sign:
+    name: sign and bundle (windows-2025)
     needs: [preflight, tools, build-x64, build-arm64]
+    if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}
     runs-on: windows-2025
     timeout-minutes: 60
-    # E7-3 part 2a: a workflow_dispatch run signs, in the `rehearsal` environment (the Public Trust Test profile
-    # alone); a pull_request or push run has an empty expression, which the run of 2026-12-20 showed to give a job
-    # with no environment and no deployment, and stays unsigned. This is the only job with `id-token: write`.
-    environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}
+    environment: ${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}
     permissions:
       contents: read
       id-token: write
     outputs:
-      list: ${{ steps.list.outputs.sha256 }}
-      signed_x64: ${{ steps.signed-lists.outputs.signed_x64 }}
-      signed_arm64: ${{ steps.signed-lists.outputs.signed_arm64 }}
-      shipped_x64: ${{ steps.signed-lists.outputs.shipped_x64 }}
-      shipped_arm64: ${{ steps.signed-lists.outputs.shipped_arm64 }}
-      ledger_x64: ${{ steps.signed-lists.outputs.ledger_x64 }}
-      ledger_arm64: ${{ steps.signed-lists.outputs.ledger_arm64 }}
+      shipped_x64: ${{ steps.lists.outputs.shipped_x64 }}
+      shipped_arm64: ${{ steps.lists.outputs.shipped_arm64 }}
+      signed_x64: ${{ steps.lists.outputs.signed_x64 }}
+      signed_arm64: ${{ steps.lists.outputs.signed_arm64 }}
+      ledger_x64: ${{ steps.lists.outputs.ledger_x64 }}
+      ledger_arm64: ${{ steps.lists.outputs.ledger_arm64 }}
+      presign_x64: ${{ steps.lists.outputs.presign_x64 }}
+      presign_arm64: ${{ steps.lists.outputs.presign_arm64 }}
+      setups: ${{ steps.lists.outputs.setups }}
     env:
       MSYS_NO_PATHCONV: "1"
       MSYS2_ARG_CONV_EXCL: "*"
       VERSION: ${{ needs.preflight.outputs.version }}
-      # 1 in signing mode (a workflow_dispatch run), 0 otherwise.
-      SIGN: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+      RUSTUP_TOOLCHAIN: stable
+      RUSTUP_AUTO_INSTALL: "0"
+      CARGO_NET_OFFLINE: "true"
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: "3.13.7"
-      # tauri-cli reads the workspace's cargo metadata, so the pinned toolchain is installed (nothing is compiled).
-      - name: Rust toolchain from rust-toolchain.toml
+      # The image's own Python (3.12 or later, the highest present, by path) and cargo: nothing is installed or fetched.
+      - name: The runner image's Python and cargo (nothing downloaded)
         run: |
-          rustup toolchain install --no-self-update
-          rustc --version
-      - name: Work folders
-        run: |
+          set -euo pipefail
           echo "T=$(cygpath -m "$RUNNER_TEMP")" >> "$GITHUB_ENV"
-          echo "source commit time: ${{ needs.preflight.outputs.timestamp }}, version $VERSION"
+          root="$(cygpath -u "$RUNNER_TOOL_CACHE")/Python"
+          best=""
+          for d in "$root"/*/x64; do
+            v="$(basename "$(dirname "$d")")"
+            case "$v" in 3.1[2-9].*|3.[2-9][0-9].*) ;; *) continue ;; esac
+            test -x "$d/python.exe" || continue
+            best="$(printf '%s\n%s\n' "$best" "$v" | grep . | sort -V | tail -1)"
+          done
+          test -n "$best" || { echo "no Python 3.12 or later under $root"; ls "$root" || true; exit 1; }
+          py="$(cygpath -m "$root/$best/x64/python.exe")"
+          echo "Python: $py"
+          "$py" -VV
+          echo "PY=$py" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL=$RUSTUP_AUTO_INSTALL CARGO_NET_OFFLINE=$CARGO_NET_OFFLINE"
+          command -v cargo
+          cargo --version
+          rustc --version
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: tools
@@ -341,10 +382,9 @@ jobs:
           check "$T/unsigned-arm64" unsigned.sha256 "$ARM64_LIST"
           test "$(wc -l < "$T/unsigned-x64/unsigned.sha256")" = 6
           test "$(wc -l < "$T/unsigned-arm64/unsigned.sha256")" = 6
-          cygpath -w "$T/tools" >> "$GITHUB_PATH"
       # The NSIS the tools job fetched and checked, where tauri-bundler looks (%LOCALAPPDATA%\\tauri\\NSIS): complete,
-      # with NSIS.exe and the plugin at the SHA-1 values it pins, so it downloads nothing (the bundle step fails if it
-      # says it did). Every file is checked again after the copy, and again after the bundle.
+      # so it downloads nothing (the bundle step fails if it says it did). Its listing is compared with tools.sha256's
+      # NSIS names, so a file the list does not name fails; every file is checked again after the copy and after the bundle.
       - name: NSIS into the bundler's cache, checked against tools.sha256
         run: |
           set -euo pipefail
@@ -353,20 +393,17 @@ jobs:
           mkdir -p "$cache"
           cp -r "$T/tools/NSIS" "$cache/NSIS"
           (cd "$cache" && grep ' \*\?NSIS/' "$T/tools/tools.sha256" | sha256sum -c - | tail -3)
-          # The complete listing too: sha256sum -c checks the listed files and would not notice an added one.
+          (cd "$cache" && find NSIS -type f | LC_ALL=C sort) > "$T/nsis-files.txt"
+          sed -n 's/^[0-9a-f]* [ *]\(NSIS\/.*\)$/\1/p' "$T/tools/tools.sha256" | LC_ALL=C sort > "$T/nsis-listed.txt"
+          diff "$T/nsis-listed.txt" "$T/nsis-files.txt" || { echo "the NSIS cache holds a file tools.sha256 does not list, or lacks one"; exit 1; }
           (cd "$cache" && find NSIS | LC_ALL=C sort > "$T/nsis-listing.txt")
-          echo "$(wc -l < "$T/nsis-listing.txt") entries in the NSIS cache"
+          echo "$(wc -l < "$T/nsis-listing.txt") entries in the NSIS cache, $(wc -l < "$T/nsis-listed.txt") files, all on tools.sha256"
           echo "NSIS_CACHE=$cache" >> "$GITHUB_ENV"
-      # E7-3 part 2a, signing mode: what the runner has, the claim the federated credential is written from (the claim
-      # only, never the token), then the login (OIDC, no stored secret).
       - name: The .NET runtimes of this image
-        if: github.event_name == 'workflow_dispatch'
         run: dotnet --list-runtimes || echo "no dotnet on PATH"
       - name: The OIDC subject of this job (the claim, never the token)
-        if: github.event_name == 'workflow_dispatch'
-        run: python -I scripts/e7-oidc-sub.py
+        run: '"$PY" -I scripts/e7-oidc-sub.py'
       - name: Azure login (OIDC)
-        if: github.event_name == 'workflow_dispatch'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -375,14 +412,13 @@ jobs:
       # The signer's settings, in one place: scripts/release-sign.ps1 reads LITEPACK_* from the environment, for this
       # job's own signing step and as Tauri's signCommand. metadata.json is written under RUNNER_TEMP, never printed.
       - name: Signer settings (metadata.json written, not printed)
-        if: env.SIGN == '1'
         env:
           SIGN_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
           SIGN_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
           SIGN_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
         run: |
           set -euo pipefail
-          META="$T/metadata.json" python -I -c "
+          META="$T/metadata.json" "$PY" -I -c "
           import json, os
           d = {'Endpoint': os.environ['SIGN_ENDPOINT'], 'CodeSigningAccountName': os.environ['SIGN_ACCOUNT'],
                'CertificateProfileName': os.environ['SIGN_PROFILE']}
@@ -391,6 +427,7 @@ jobs:
           "
           {
             echo "LITEPACK_SIGN_BACKEND=azure"
+            echo "LITEPACK_PYTHON=$PY"
             echo "LITEPACK_TOOLS_SHA256=$T/tools/tools.sha256"
             echo "LITEPACK_SIGNABLE_SHA256=$T/tools/signable.sha256"
             echo "LITEPACK_SIGNTOOL=$T/tools/signtool/signtool.exe"
@@ -398,7 +435,6 @@ jobs:
             echo "LITEPACK_SIGN_METADATA=$T/metadata.json"
           } >> "$GITHUB_ENV"
       - name: Sign the six shipped PEs of each architecture (scripts/release-sign.ps1, listed hashes only)
-        if: env.SIGN == '1'
         run: |
           set -euo pipefail
           for arch in x64 arm64; do
@@ -419,9 +455,281 @@ jobs:
             test "$(wc -l < "$dst/shipped.sha256")" = 6
             ls -la "$dst"
           done
+      # Both installers, bundled from the signed PEs with the signer as signCommand. The signer's bundle window is set on
+      # this one command only (never through GITHUB_ENV): makensis's temporary files go to a private TEMP folder, which is
+      # the window (the uninstaller is the one file the signer accepts there), the installer is accepted at its exact
+      # path only, and a copy of each file the signer signs there is kept first (LITEPACK_PRESIGN_DIR, never in the
+      # window or TEMP) for package's uninstaller check. The bundle log goes to a folder that is not uploaded.
       - name: Bundle the x64 and ARM64 installers
         run: |
           set -euo pipefail
+          "$T/tools/cargo-tauri.exe" --version
+          mkdir -p "$T/setups" "$T/overlays" "$T/bundle-logs"
+          for arch in x64 arm64; do
+            case "$arch" in
+              x64) triple=x86_64-pc-windows-msvc ;;
+              arm64) triple=aarch64-pc-windows-msvc ;;
+            esac
+            bin="$T/signed-$arch"; list="$bin/shipped.sha256"
+            rel="target/$triple/release"
+            mkdir -p "$rel" "$bin/presign"
+            cp "$bin/lpk-gui.exe" "$rel/lpk-gui.exe"
+            rm -rf "$rel/bundle/nsis"
+            log="$T/bundle-logs/bundle-$arch.log"
+            "$PY" -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
+              --out "$T/overlays/overlay-$arch.json" --sign-script "$(cygpath -m "$PWD")/scripts/release-sign.ps1"
+            wtmp="$T/bundle-tmp-$arch"; rm -rf "$wtmp"; mkdir -p "$wtmp"
+            installer="$(cygpath -w "$PWD/$rel/bundle/nsis/LitePack_${VERSION}_${arch}-setup.exe")"
+            run_bundle=(env LITEPACK_UNSIGNED_SHA256="$T/unsigned-$arch/unsigned.sha256" LITEPACK_SIGNED_SHA256="$bin/signed.sha256"
+              LITEPACK_SIGN_LEDGER="$bin/ledger.tsv" LITEPACK_BUNDLE_WINDOW="$(cygpath -w "$wtmp")"
+              LITEPACK_BUNDLE_INSTALLER="$installer" LITEPACK_PRESIGN_DIR="$(cygpath -w "$bin/presign")"
+              TEMP="$(cygpath -w "$wtmp")" TMP="$(cygpath -w "$wtmp")")
+            # -v: tauri-bundler runs makensis with -V3 and shows its output, so its warnings can be checked (R330).
+            (cd crates/lpk-gui && "${run_bundle[@]}" "$T/tools/cargo-tauri.exe" bundle --ci -v --bundles nsis --target "$triple" \
+              --no-binary-patching --config "$T/overlays/overlay-$arch.json") 2>&1 | tee "$log"
+            # The private TEMP is the signing window: makensis must have left nothing in it.
+            echo "$arch: private TEMP after the bundle:"; ls -la "$wtmp"
+            test -z "$(ls -A "$wtmp")" || { echo "$arch: makensis left files in the private TEMP ($wtmp)"; exit 1; }
+            rmdir "$wtmp"
+            if grep -qE "Endpoint|CodeSigningAccountName|CertificateProfileName" "$log"; then echo "$log names a signing metadata key"; exit 1; fi
+            if grep -nE "Verifying NSIS package|extracting NSIS|Redownloading|Recreating it" "$log"; then echo "the bundler fetched NSIS itself ($log)"; exit 1; fi
+            if grep -nE "Updating (crates\.io|git)|Downloading crates|Downloaded [a-z0-9_-]+ v[0-9]|info: downloading|Blocking waiting for file lock" "$log"; then echo "something was downloaded during the bundle ($log)"; exit 1; fi
+            grep -q "Processing script file" "$log" || { echo "$log holds no makensis output"; exit 1; }
+            if grep -nE "warning 6000" "$log"; then echo "makensis warning 6000 in $log"; exit 1; fi
+            if grep -n "UninstFinalize command returned" "$log"; then echo "the uninstaller was not signed ($log)"; exit 1; fi
+            mapfile -t found < <(find "$rel/bundle/nsis" -maxdepth 1 -name '*-setup.exe')
+            test "${#found[@]}" = 1 || { echo "expected one installer in $rel/bundle/nsis: ${found[*]}"; exit 1; }
+            name="$(basename "${found[0]}")"
+            case "$name" in
+              *"_${VERSION}_${arch}-setup.exe") echo "$arch installer: $name" ;;
+              *) echo "$name does not name version $VERSION and $arch"; exit 1 ;;
+            esac
+            cp "${found[0]}" "$T/setups/$name"
+            # The bundler patched nothing in place either.
+            (cd "$rel" && grep ' \*\?lpk-gui.exe$' "$list" | sha256sum -c -)
+          done
+          (cd "$T/setups" && sha256sum *-setup.exe > setups.sha256 && cat setups.sha256 && test "$(wc -l < setups.sha256)" = 2)
+          ls -la "$T/setups"
+      # The signing is done: end the Azure session now (it would otherwise last until the post-job step).
+      - name: Clear the Azure session
+        if: always()
+        run: az account clear
+      - name: NSIS cache unchanged after the bundles
+        run: |
+          set -euo pipefail
+          (cd "$NSIS_CACHE" && grep ' \*\?NSIS/' "$T/tools/tools.sha256" | sha256sum -c - | tail -1)
+          (cd "$NSIS_CACHE" && find NSIS | LC_ALL=C sort) > "$T/nsis-listing-after.txt"
+          diff "$T/nsis-listing.txt" "$T/nsis-listing-after.txt" || { echo "the NSIS cache gained or lost files"; exit 1; }
+      - name: The pre-sign copies and their lists
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            d="$T/signed-$arch"
+            (cd "$d" && sha256sum presign/* > presign.sha256)
+            wc -l "$d/presign.sha256"
+            test -n "$(ls "$d/presign" | grep '\.uninstaller$')" || { echo "$arch: no pre-sign uninstaller was kept"; exit 1; }
+          done
+      # The values of the signing secrets (the endpoint URL, its host, the account and the profile name) and the key names
+      # must reach no file this job uploads that is not a PE: lists, ledgers, JSON. Only file names and counts are printed.
+      - name: No signing metadata (key names or values) in a file this job uploads
+        env:
+          SIGN_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          SIGN_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          SIGN_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          set -euo pipefail
+          host="${SIGN_ENDPOINT#*://}"; host="${host%%/*}"; host="${host%%:*}"
+          for v in "$SIGN_ENDPOINT" "$host" "$SIGN_ACCOUNT" "$SIGN_PROFILE"; do
+            test -n "$v" || { echo "a signing value is empty: the guard would match every line"; exit 1; }
+          done
+          n=0
+          while IFS= read -r -d '' f; do
+            n=$((n + 1))
+            if grep -qE "Endpoint|CodeSigningAccountName|CertificateProfileName" "$f"; then echo "$f names a signing metadata key"; exit 1; fi
+            for v in "$SIGN_ENDPOINT" "$SIGN_ACCOUNT" "$SIGN_PROFILE"; do
+              if grep -qF -- "$v" "$f"; then echo "$f holds a signing value"; exit 1; fi
+            done
+            if grep -qiF -- "$host" "$f"; then echo "$f holds the endpoint host"; exit 1; fi
+          done < <(find "$T/signed-x64" "$T/signed-arm64" "$T/setups" -type f ! -name '*.exe' ! -name '*.dll' ! -path '*/presign/*' -print0)
+          test "$n" -gt 0
+          echo "$n non-PE files checked: no signing metadata key name and no signing value"
+      - name: The lists and their hashes
+        id: lists
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            d="$T/signed-$arch"
+            wc -l "$d/shipped.sha256" "$d/signed.sha256"
+            cat "$d/signed.sha256"
+            echo "shipped_$arch=$(sha256sum "$d/shipped.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+            echo "signed_$arch=$(sha256sum "$d/signed.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+            echo "ledger_$arch=$(sha256sum "$d/ledger.tsv" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+            echo "presign_$arch=$(sha256sum "$d/presign.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          done
+          echo "setups=$(sha256sum "$T/setups/setups.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-x64
+          path: ${{ runner.temp }}/signed-x64
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-arm64
+          path: ${{ runner.temp }}/signed-arm64
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setups
+          path: ${{ runner.temp }}/setups
+          retention-days: 7
+          if-no-files-found: error
+
+  # Everything after the bundle, with no credential, no environment and read-only permissions. Unsigned mode (a push or
+  # pull_request run) bundles here itself with `--no-sign` (one job as before: there is nothing to separate); signing
+  # mode takes the `sign` job's installers, checks every download against that job's outputs, and runs the comparisons.
+  # `cargo tauri bundle` compiles nothing; the GUI goes where the bundler looks for it, the overlay
+  # (scripts/e7-nsis-overlay.py) names the other PEs in the downloaded artifact and the architecture's hooks file.
+  # --no-binary-patching: the installed lpk-gui.exe is the built one (checked below through 7-Zip, and after the ARM64
+  # install). The NSIS the tools job fetched and checked is put where the bundler looks, and the bundle step fails if the
+  # bundler downloads or changes anything.
+  package:
+    name: NSIS installers (windows-2025)
+    needs: [preflight, tools, build-x64, build-arm64, sign]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.tools.result == 'success' && needs.build-x64.result == 'success' && needs.build-arm64.result == 'success' && ((needs.preflight.outputs.mode == 'unsigned' && needs.sign.result == 'skipped') || (needs.preflight.outputs.mode == 'rehearsal' && needs.sign.result == 'success')) }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      list: ${{ steps.list.outputs.sha256 }}
+      signed_x64: ${{ steps.signed-lists.outputs.signed_x64 }}
+      signed_arm64: ${{ steps.signed-lists.outputs.signed_arm64 }}
+      shipped_x64: ${{ steps.signed-lists.outputs.shipped_x64 }}
+      shipped_arm64: ${{ steps.signed-lists.outputs.shipped_arm64 }}
+      ledger_x64: ${{ steps.signed-lists.outputs.ledger_x64 }}
+      ledger_arm64: ${{ steps.signed-lists.outputs.ledger_arm64 }}
+    env:
+      MSYS_NO_PATHCONV: "1"
+      MSYS2_ARG_CONV_EXCL: "*"
+      VERSION: ${{ needs.preflight.outputs.version }}
+      # 1 in a signing mode (rehearsal), 0 in unsigned mode: derived from the preflight job's mode alone.
+      SIGN: ${{ needs.preflight.outputs.mode != 'unsigned' && '1' || '0' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13.7"
+      # tauri-cli reads the workspace's cargo metadata, so the pinned toolchain is installed (nothing is compiled).
+      - name: Rust toolchain from rust-toolchain.toml
+        if: env.SIGN != '1'
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+      - name: Work folders
+        run: |
+          echo "T=$(cygpath -m "$RUNNER_TEMP")" >> "$GITHUB_ENV"
+          echo "source commit time: ${{ needs.preflight.outputs.timestamp }}, version $VERSION, mode ${{ needs.preflight.outputs.mode }}"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: tools
+          path: ${{ runner.temp }}/tools
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: unsigned-x64
+          path: ${{ runner.temp }}/unsigned-x64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: unsigned-arm64
+          path: ${{ runner.temp }}/unsigned-arm64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.SIGN == '1'
+        with:
+          name: signed-x64
+          path: ${{ runner.temp }}/signed-x64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.SIGN == '1'
+        with:
+          name: signed-arm64
+          path: ${{ runner.temp }}/signed-arm64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.SIGN == '1'
+        with:
+          name: setups
+          path: ${{ runner.temp }}/setups
+      - name: Check every download against its list and every list against its job's output
+        env:
+          TOOLS_LIST: ${{ needs.tools.outputs.list }}
+          X64_LIST: ${{ needs.build-x64.outputs.list }}
+          ARM64_LIST: ${{ needs.build-arm64.outputs.list }}
+          SHIPPED_X64: ${{ needs.sign.outputs.shipped_x64 }}
+          SHIPPED_ARM64: ${{ needs.sign.outputs.shipped_arm64 }}
+          SIGNED_X64: ${{ needs.sign.outputs.signed_x64 }}
+          SIGNED_ARM64: ${{ needs.sign.outputs.signed_arm64 }}
+          LEDGER_X64: ${{ needs.sign.outputs.ledger_x64 }}
+          LEDGER_ARM64: ${{ needs.sign.outputs.ledger_arm64 }}
+          PRESIGN_X64: ${{ needs.sign.outputs.presign_x64 }}
+          PRESIGN_ARM64: ${{ needs.sign.outputs.presign_arm64 }}
+          SETUPS: ${{ needs.sign.outputs.setups }}
+        run: |
+          set -euo pipefail
+          check() {
+            local dir="$1" list="$2" want="$3"
+            test -n "$want" || { echo "no expected hash for $dir/$list"; exit 1; }
+            got="$(sha256sum "$dir/$list" | cut -d ' ' -f 1)"
+            test "$got" = "$want" || { echo "$dir/$list: $got, the job's output is $want"; exit 1; }
+            (cd "$dir" && sha256sum -c "$list")
+          }
+          only_hash() {
+            local file="$1" want="$2"
+            test -n "$want" && test "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$want" || { echo "$file is not the sign job's"; exit 1; }
+          }
+          check "$T/tools" tools.sha256 "$TOOLS_LIST"
+          check "$T/unsigned-x64" unsigned.sha256 "$X64_LIST"
+          check "$T/unsigned-arm64" unsigned.sha256 "$ARM64_LIST"
+          test "$(wc -l < "$T/unsigned-x64/unsigned.sha256")" = 6
+          test "$(wc -l < "$T/unsigned-arm64/unsigned.sha256")" = 6
+          if [ "$SIGN" = 1 ]; then
+            check "$T/signed-x64" shipped.sha256 "$SHIPPED_X64"
+            check "$T/signed-arm64" shipped.sha256 "$SHIPPED_ARM64"
+            check "$T/signed-x64" presign.sha256 "$PRESIGN_X64"
+            check "$T/signed-arm64" presign.sha256 "$PRESIGN_ARM64"
+            check "$T/setups" setups.sha256 "$SETUPS"
+            # signed.sha256 also names files that are not in these artifacts (plugin copies, the installer): only its own
+            # hash is checked. The ledger is what reconcile trusts: bound to the sign job's output as well.
+            only_hash "$T/signed-x64/signed.sha256" "$SIGNED_X64"
+            only_hash "$T/signed-arm64/signed.sha256" "$SIGNED_ARM64"
+            only_hash "$T/signed-x64/ledger.tsv" "$LEDGER_X64"
+            only_hash "$T/signed-arm64/ledger.tsv" "$LEDGER_ARM64"
+            test "$(wc -l < "$T/signed-x64/shipped.sha256")" = 6
+            test "$(wc -l < "$T/signed-arm64/shipped.sha256")" = 6
+          fi
+      # The NSIS the tools job fetched and checked, where tauri-bundler looks (%LOCALAPPDATA%\\tauri\\NSIS): complete,
+      # with NSIS.exe and the plugin at the SHA-1 values it pins, so it downloads nothing (the bundle step fails if it
+      # says it did). Its listing is compared with tools.sha256's NSIS names; every file is checked again after the copy
+      # and, in unsigned mode, after the bundle. In signing mode it is the installation nsis-parts.sha256 is taken from.
+      - name: NSIS into the bundler's cache, checked against tools.sha256
+        run: |
+          set -euo pipefail
+          cache="$(cygpath -u "$LOCALAPPDATA")/tauri"
+          test ! -e "$cache/NSIS" || { echo "already present: $cache/NSIS"; exit 1; }
+          mkdir -p "$cache"
+          cp -r "$T/tools/NSIS" "$cache/NSIS"
+          (cd "$cache" && grep ' \*\?NSIS/' "$T/tools/tools.sha256" | sha256sum -c - | tail -3)
+          (cd "$cache" && find NSIS -type f | LC_ALL=C sort) > "$T/nsis-files.txt"
+          sed -n 's/^[0-9a-f]* [ *]\(NSIS\/.*\)$/\1/p' "$T/tools/tools.sha256" | LC_ALL=C sort > "$T/nsis-listed.txt"
+          diff "$T/nsis-listed.txt" "$T/nsis-files.txt" || { echo "the NSIS cache holds a file tools.sha256 does not list, or lacks one"; exit 1; }
+          (cd "$cache" && find NSIS | LC_ALL=C sort > "$T/nsis-listing.txt")
+          echo "$(wc -l < "$T/nsis-listing.txt") entries in the NSIS cache"
+          echo "NSIS_CACHE=$cache" >> "$GITHUB_ENV"
+      - name: Bundle the x64 and ARM64 installers (unsigned mode)
+        if: env.SIGN != '1'
+        run: |
+          set -euo pipefail
+          cygpath -w "$T/tools" >> "$GITHUB_PATH"
+          export PATH="$(cygpath -u "$T/tools"):$PATH"
           cargo tauri --version
           mkdir -p "$T/installers"
           for arch in x64 arm64; do
@@ -429,51 +737,20 @@ jobs:
               x64) triple=x86_64-pc-windows-msvc ;;
               arm64) triple=aarch64-pc-windows-msvc ;;
             esac
-            # Signing mode bundles the signed PEs; otherwise the build jobs' own.
-            if [ "$SIGN" = 1 ]; then
-              bin="$T/signed-$arch"; list="$bin/shipped.sha256"
-            else
-              bin="$T/unsigned-$arch"; list="$bin/unsigned.sha256"
-            fi
+            bin="$T/unsigned-$arch"; list="$bin/unsigned.sha256"
             rel="target/$triple/release"
             mkdir -p "$rel"
             cp "$bin/lpk-gui.exe" "$rel/lpk-gui.exe"
             rm -rf "$rel/bundle/nsis"
             log="$T/installers/bundle-$arch.log"
-            if [ "$SIGN" = 1 ]; then
-              python -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
-                --out "$T/installers/overlay-$arch.json" --sign-script "$(cygpath -m "$PWD")/scripts/release-sign.ps1"
-              # The signer's bundle window, set on this one command only (never through GITHUB_ENV): makensis's
-              # temporary files go to a private TEMP folder, which is the window (the uninstaller is the one file the
-              # signer accepts there), and the installer is accepted at its exact path only.
-              wtmp="$T/bundle-tmp-$arch"; rm -rf "$wtmp"; mkdir -p "$wtmp"
-              installer="$(cygpath -w "$PWD/$rel/bundle/nsis/LitePack_${VERSION}_${arch}-setup.exe")"
-              run_bundle=(env LITEPACK_UNSIGNED_SHA256="$T/unsigned-$arch/unsigned.sha256" LITEPACK_SIGNED_SHA256="$bin/signed.sha256"
-                LITEPACK_SIGN_LEDGER="$bin/ledger.tsv" LITEPACK_BUNDLE_WINDOW="$(cygpath -w "$wtmp")"
-                LITEPACK_BUNDLE_INSTALLER="$installer" TEMP="$(cygpath -w "$wtmp")" TMP="$(cygpath -w "$wtmp")")
-              sign_flag=()
-            else
-              python -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
-                --out "$T/installers/overlay-$arch.json"
-              run_bundle=()
-              sign_flag=(--no-sign)
-            fi
+            python -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
+              --out "$T/installers/overlay-$arch.json"
             # -v: tauri-bundler runs makensis with -V3 and shows its output, so its warnings can be checked (R330).
-            (cd crates/lpk-gui && "${run_bundle[@]}" cargo tauri bundle --ci -v --bundles nsis --target "$triple" --no-binary-patching \
-              "${sign_flag[@]}" --config "$T/installers/overlay-$arch.json") 2>&1 | tee "$log"
-            if [ "$SIGN" = 1 ]; then
-              # The private TEMP is the signing window: makensis must have left nothing in it.
-              echo "$arch: private TEMP after the bundle:"; ls -la "$wtmp"
-              test -z "$(ls -A "$wtmp")" || { echo "$arch: makensis left files in the private TEMP ($wtmp)"; exit 1; }
-              rmdir "$wtmp"
-            fi
-            # The signing dlib echoes its metadata file; the signer drops that block, and this is the check (key names
-            # only, no value is ever printed) on the log that the installers artifact uploads.
-            if grep -qE "Endpoint|CodeSigningAccountName|CertificateProfileName" "$log"; then echo "$log names a signing metadata key"; exit 1; fi
+            (cd crates/lpk-gui && cargo tauri bundle --ci -v --bundles nsis --target "$triple" --no-binary-patching \
+              --no-sign --config "$T/installers/overlay-$arch.json") 2>&1 | tee "$log"
             if grep -nE "Verifying NSIS package|extracting NSIS|Redownloading|Recreating it" "$log"; then echo "the bundler fetched NSIS itself ($log)"; exit 1; fi
             grep -q "Processing script file" "$log" || { echo "$log holds no makensis output"; exit 1; }
             if grep -nE "warning 6000" "$log"; then echo "makensis warning 6000 in $log"; exit 1; fi
-            if grep -n "UninstFinalize command returned" "$log"; then echo "the uninstaller was not signed ($log)"; exit 1; fi
             # The installer's name is the bundler's; exactly one, of this version and architecture.
             mapfile -t found < <(find "$rel/bundle/nsis" -maxdepth 1 -name '*-setup.exe')
             test "${#found[@]}" = 1 || { echo "expected one installer in $rel/bundle/nsis: ${found[*]}"; exit 1; }
@@ -487,10 +764,21 @@ jobs:
             (cd "$rel" && grep ' \*\?lpk-gui.exe$' "$list" | sha256sum -c -)
           done
           ls -la "$T/installers"
-      # The signing is done: end the Azure session now (it would otherwise last until the post-job step).
-      - name: Clear the Azure session
-        if: always() && env.SIGN == '1'
-        run: az account clear
+      # Signing mode: the installers are the sign job's (hash-checked above). The pre-sign uninstaller it kept is an NSIS
+      # uninstaller of the signed installer's own stub (the security directory entry allowed beside CheckSum and .rsrc), and
+      # the uninstaller inside the installer is that file plus the signature and nothing else.
+      - name: The installers of the sign job; the pre-sign uninstaller against the installer's stub
+        if: env.SIGN == '1'
+        run: |
+          set -euo pipefail
+          sz="$(cygpath -m "$PROGRAMFILES")/7-Zip/7z.exe"
+          mkdir -p "$T/installers"
+          cp "$T"/setups/*-setup.exe "$T/installers/"
+          for arch in x64 arm64; do
+            python -I scripts/e7-artefacts.py presign-uninstaller --ledger "$T/signed-$arch/ledger.tsv" \
+              --presign-dir "$T/signed-$arch/presign" --installer "$T/installers/LitePack_${VERSION}_${arch}-setup.exe" --sevenzip "$sz"
+          done
+          ls -la "$T/installers"
       # --no-binary-patching, checked from outside: 7-Zip (on the windows-2025 image) reads the NSIS installer's
       # files, and every PE it holds under a shipped name is byte-equal to the build job's (lpk-gui.exe required).
       - name: The installers hold the built PEs unchanged (7-Zip)
@@ -522,7 +810,6 @@ jobs:
             if [ "$SIGN" = 1 ]; then
               echo "$arch: the installer as written: $(ls -la "$setup")"
               find "$out" -iname 'uninstall.exe' -exec sha256sum {} \;
-              echo "$arch: signed.sha256 lines of the uninstaller (nst<hex>.tmp):"; grep -iE 'nst[0-9a-f]{4}\.tmp|uninstall' "$T/signed-$arch/signed.sha256" || echo "(none)"
             fi
           done
       # The NSIS installation the bundler used (tauri-bundler 2.10.4: %LOCALAPPDATA%\tauri\NSIS, as no
@@ -539,25 +826,12 @@ jobs:
       # The bundler left the NSIS cache as it found it (so it downloaded nothing, and the plugin copies it signed were
       # byte-equal to files on tools.sha256): the listed files by hash, and the whole listing (no file added or removed).
       - name: NSIS cache unchanged after the bundles
+        if: env.SIGN != '1'
         run: |
           set -euo pipefail
           (cd "$NSIS_CACHE" && grep ' \*\?NSIS/' "$T/tools/tools.sha256" | sha256sum -c - | tail -1)
           (cd "$NSIS_CACHE" && find NSIS | LC_ALL=C sort) > "$T/nsis-listing-after.txt"
           diff "$T/nsis-listing.txt" "$T/nsis-listing-after.txt" || { echo "the NSIS cache gained or lost files"; exit 1; }
-      # Key names only, never a value: no file this job uploads as text names the signing metadata (the dlib echoes it;
-      # release-sign.ps1 drops it, and each bundle step checked its own log).
-      - name: No signing metadata key in a text file this job uploads
-        if: env.SIGN == '1'
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          n=0
-          for f in "$T"/installers/*.log "$T"/installers/*.json "$T"/installers/*.sha256 "$T"/installers/*.txt \
-                   "$T"/signed-x64/*.tsv "$T"/signed-x64/*.sha256 "$T"/signed-arm64/*.tsv "$T"/signed-arm64/*.sha256; do
-            n=$((n + 1))
-            if grep -qE "Endpoint|CodeSigningAccountName|CertificateProfileName" "$f"; then echo "$f names a signing metadata key"; exit 1; fi
-          done
-          echo "$n text files checked: no signing metadata key name"
       - name: installers.sha256
         id: list
         run: |
@@ -566,35 +840,28 @@ jobs:
           cat installers.sha256
           test "$(wc -l < installers.sha256)" = 3
           echo "sha256=$(sha256sum installers.sha256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - name: The signed lists and their hashes (signing mode)
+      # The lists the sign job made, handed on to the jobs after this one (they check their downloads against these).
+      - name: The sign job's list hashes, handed on (checked above)
         id: signed-lists
         if: env.SIGN == '1'
+        env:
+          SHIPPED_X64: ${{ needs.sign.outputs.shipped_x64 }}
+          SHIPPED_ARM64: ${{ needs.sign.outputs.shipped_arm64 }}
+          SIGNED_X64: ${{ needs.sign.outputs.signed_x64 }}
+          SIGNED_ARM64: ${{ needs.sign.outputs.signed_arm64 }}
+          LEDGER_X64: ${{ needs.sign.outputs.ledger_x64 }}
+          LEDGER_ARM64: ${{ needs.sign.outputs.ledger_arm64 }}
         run: |
           set -euo pipefail
-          for arch in x64 arm64; do
-            d="$T/signed-$arch"
-            wc -l "$d/shipped.sha256" "$d/signed.sha256"
-            cat "$d/signed.sha256"
-            echo "shipped_$arch=$(sha256sum "$d/shipped.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-            echo "signed_$arch=$(sha256sum "$d/signed.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-            echo "ledger_$arch=$(sha256sum "$d/ledger.tsv" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.SIGN == '1'
-        with:
-          name: signed-x64
-          path: ${{ runner.temp }}/signed-x64
-          retention-days: 7
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.SIGN == '1'
-        with:
-          name: signed-arm64
-          path: ${{ runner.temp }}/signed-arm64
-          retention-days: 7
-          if-no-files-found: error
-      # The artifact holds the two setups and nsis-parts.sha256 with installers.sha256, and also each architecture's
-      # overlay (overlay-<arch>.json) and bundle log (bundle-<arch>.log): the evidence of how each setup was built.
+          for v in "$SHIPPED_X64" "$SHIPPED_ARM64" "$SIGNED_X64" "$SIGNED_ARM64" "$LEDGER_X64" "$LEDGER_ARM64"; do test -n "$v"; done
+          {
+            echo "shipped_x64=$SHIPPED_X64"; echo "shipped_arm64=$SHIPPED_ARM64"
+            echo "signed_x64=$SIGNED_X64"; echo "signed_arm64=$SIGNED_ARM64"
+            echo "ledger_x64=$LEDGER_X64"; echo "ledger_arm64=$LEDGER_ARM64"
+          } >> "$GITHUB_OUTPUT"
+      # The artifact holds the two setups and nsis-parts.sha256 with installers.sha256; in unsigned mode also each
+      # architecture's overlay (overlay-<arch>.json) and bundle log (bundle-<arch>.log): the evidence of how each setup
+      # was built (the signing job's bundle logs stay in its job log, which GitHub masks).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers
@@ -670,7 +937,7 @@ jobs:
           path: ${{ runner.temp }}/unsigned-arm64
       # Signing mode: the installed PEs are the signed ones; their six hashes replace the build's list below.
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        if: github.event_name == 'workflow_dispatch'
+        if: needs.preflight.outputs.mode != 'unsigned'
         with:
           name: signed-arm64
           path: ${{ runner.temp }}/signed-arm64
@@ -680,7 +947,7 @@ jobs:
           ARM64_LIST: ${{ needs.build-arm64.outputs.list }}
           SHIPPED_ARM64: ${{ needs.package.outputs.shipped_arm64 }}
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+          if [ "${{ needs.preflight.outputs.mode }}" != unsigned ]; then
             test "$(sha256sum "$T/signed-arm64/shipped.sha256" | cut -d ' ' -f 1)" = "$SHIPPED_ARM64" || { echo "shipped.sha256 is not the package job's"; exit 1; }
             echo "WANT=$T/signed-arm64/shipped.sha256" >> "$GITHUB_ENV"
           else
@@ -753,8 +1020,8 @@ jobs:
       MSYS2_ARG_CONV_EXCL: "*"
       VERSION: ${{ needs.preflight.outputs.version }}
       TIMESTAMP: ${{ needs.preflight.outputs.timestamp }}
-      # 1 in signing mode (a workflow_dispatch run): the zips are made from the signed PEs, and the signatures verified.
-      SIGN: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+      # 1 in a signing mode (rehearsal): the zips are made from the signed PEs, and the signatures verified.
+      SIGN: ${{ needs.preflight.outputs.mode != 'unsigned' && '1' || '0' }}
     defaults:
       run:
         shell: bash
@@ -899,9 +1166,9 @@ jobs:
       - name: The leaf certificate of a signed file (Get-AuthenticodeSignature; no secret)
         if: env.SIGN == '1'
         run: |
-          pwsh -NoProfile -Command "\$s = Get-AuthenticodeSignature -LiteralPath '$T/signed-x64/lpk.exe'; \$c = \$s.SignerCertificate; 'Status: ' + \$s.Status; 'Subject: ' + \$c.Subject; 'Issuer: ' + \$c.Issuer; 'EKU: ' + ((\$c.EnhancedKeyUsageList | ForEach-Object { \$_.ObjectId + ' (' + \$_.FriendlyName + ')' }) -join '; '); 'NotBefore/NotAfter: ' + \$c.NotBefore.ToString('o') + ' / ' + \$c.NotAfter.ToString('o'); 'Timestamper: ' + \$s.TimeStamperCertificate.Subject"
+          pwsh -NoProfile -Command "\$s = Get-AuthenticodeSignature -LiteralPath '$T/signed-x64/lpk.exe'; \$c = \$s.SignerCertificate; 'Status: ' + \$s.Status; 'Subject: ' + \$c.Subject; 'Issuer: ' + \$c.Issuer; 'EKUs (the full list; the pins of scripts/signing-identity*.json must equal it exactly):'; \$c.EnhancedKeyUsageList | ForEach-Object { '  ' + \$_.ObjectId + ' (' + \$_.FriendlyName + ')' }; 'NotBefore/NotAfter: ' + \$c.NotBefore.ToString('o') + ' / ' + \$c.NotAfter.ToString('o'); 'Timestamper: ' + \$s.TimeStamperCertificate.Subject"
       - name: Test root of the rehearsal's signatures (printed; imported only at the committed SHA-256)
-        if: env.SIGN == '1'
+        if: needs.preflight.outputs.mode == 'rehearsal'
         run: |
           set -euo pipefail
           python -I scripts/e7-test-root.py --self-test
@@ -914,9 +1181,16 @@ jobs:
       # (scripts/signing-identity-rehearsal.json here: subject, issuer and EKU, none left unpinned), no hidden archive.
       - name: Signatures reconciled with the ledgers, and every signature verified
         if: env.SIGN == '1'
+        env:
+          MODE: ${{ needs.preflight.outputs.mode }}
         run: |
           set -euo pipefail
           python -I scripts/e7-verify-signatures.py --self-test
+          case "$MODE" in
+            rehearsal) identity=scripts/signing-identity-rehearsal.json ;;
+            release) identity=scripts/signing-identity.json ;;
+            *) echo "no signing identity for the mode $MODE"; exit 1 ;;
+          esac
           cat "$T/signed-x64/signed.sha256" "$T/signed-arm64/signed.sha256" > "$T/signed-all.sha256"
           args=()
           for arch in x64 arm64; do
@@ -926,24 +1200,45 @@ jobs:
             test "${#u[@]}" = 1 || { echo "$arch: expected one uninstall.exe in the installer: ${u[*]}"; exit 1; }
             h="$(sha256sum "${u[0]}" | cut -d ' ' -f 1)"
             echo "$arch: uninstall.exe extracted by 7-Zip: SHA-256 $h"
-            grep -E "^[0-9a-f]{64}[[:space:]]" "$T/signed-$arch/ledger.tsv" | grep -i "uninstaller" | cut -c1-200 || true
             args+=(--ledger "$arch=$T/signed-$arch/ledger.tsv" --asset "$arch=$T/assets/LitePack_${VERSION}_${arch}-setup.exe" --uninstaller "$arch=$h")
           done
           python -I scripts/e7-verify-signatures.py reconcile --signed "$T/signed-all.sha256" \
             --inputs "$T/unsigned-x64/unsigned.sha256" --inputs "$T/unsigned-arm64/unsigned.sha256" \
             --inputs "$T/tools/signable.sha256" "${args[@]}"
-          # modern-wizard.bmp: NSIS Modern UI's wizard bitmap from the pinned NSIS that tauri's template uses, found in
-          # $PLUGINSDIR; the verifier still checks by content that it is neither a PE nor an archive.
-          python -I scripts/e7-verify-signatures.py "$T/assets" --signed "$T/signed-all.sha256" \
-            --identity scripts/signing-identity-rehearsal.json \
-            --allow-file modern-wizard.bmp \
+          # modern-wizard.bmp: NSIS Modern UI's wizard bitmap (Contrib/Graphics/Wizard/win.bmp of the pinned NSIS, which
+          # the Modern UI copies to $PLUGINSDIR\modern-wizard.bmp), allowed only with the SHA-256 that tools.sha256
+          # lists for it; the verifier still checks by content that it is neither a PE nor an archive.
+          bmp="$(grep -E ' \*?NSIS/Contrib/Graphics/Wizard/win\.bmp$' "$T/tools/tools.sha256" | cut -d ' ' -f 1)"
+          test "$(printf '%s\n' "$bmp" | grep -cE '^[0-9a-f]{64}$')" = 1 || { echo "no single SHA-256 for NSIS's win.bmp on tools.sha256"; exit 1; }
+          echo "modern-wizard.bmp is allowed only with SHA-256 $bmp (NSIS/Contrib/Graphics/Wizard/win.bmp on tools.sha256)"
+          python -I scripts/e7-verify-signatures.py "$T/assets" --signed "x64=$T/signed-x64/signed.sha256" \
+            --signed "arm64=$T/signed-arm64/signed.sha256" --identity "$identity" --mode "$MODE" \
+            --allow-file "modern-wizard.bmp=$bmp" \
             --version "$VERSION" --signtool "$T/tools/signtool/signtool.exe" --sevenzip "$SZ"
-      # Also prints 7-Zip's full listing of each installer, so the classes can be read against it.
-      # Unsigned mode only (run 50610876193): e7-artefacts.py pes compares the NSIS plugin DLLs with the installation's
-      # unsigned bytes and the uninstaller's headers with the installer's stub, which signing changes. In signing mode
-      # the signer's ledger reconcile (every plugin DLL and the uninstaller came from a listed or checked input) and
-      # the verifier (every PE of every asset signed, on the list, pinned identity) cover those files; the shipped
-      # PEs' machine and .dep-v0 are not re-checked on signed bytes here. Proper signed-mode classes: a follow-up.
+      # Also prints 7-Zip's full listing of each installer, so the classes can be read against it. Unsigned mode: the
+      # shipped PEs are byte-equal to the build's, the NSIS plugins to the installation's, the uninstaller is compared
+      # with the installer's stub. Signing mode: the same classes on the signed copies. The `.dep-v0` section and the
+      # machine are checked on each signed-<arch> PE; the shipped class is compared with shipped.sha256 (the signed
+      # bytes, one list per architecture); a plugin is compared with the installation's file by its hash without the
+      # signature (the certificate table cut off, the CheckSum and the security directory entry zeroed: e7-artefacts.py
+      # strip_signature); the uninstaller is compared with the signed installer's stub, which may differ in the CheckSum,
+      # .rsrc and the security directory entry (the pre-sign copy was checked in the package job).
+      - name: Every PE inside the artefacts, classified (signing mode)
+        if: env.SIGN == '1'
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            case "$arch" in x64) m=0x8664 ;; *) m=0xAA64 ;; esac
+            mapfile -t shipped < <(sed 's/^[0-9a-f]* \*\?//' "$T/signed-$arch/shipped.sha256")
+            test "${#shipped[@]}" = 6
+            (cd "$T/signed-$arch" && python -I "$GITHUB_WORKSPACE/scripts/e7-pe-sections.py" --require .dep-v0 "${shipped[@]}" \
+              && python -I "$GITHUB_WORKSPACE/scripts/e7-pe-sections.py" --machine "$m" "${shipped[@]}")
+            echo "$arch: .dep-v0 and machine $m on the six signed PEs"
+          done
+          python -I scripts/e7-artefacts.py nsis-parts "$T/tools/NSIS" --normalized > "$T/nsis-parts-normalized.sha256"
+          python -I scripts/e7-artefacts.py pes "$T/assets" --version "$VERSION" --unsigned-x64 "$T/signed-x64" \
+            --unsigned-arm64 "$T/signed-arm64" --list-name shipped.sha256 --nsis-parts "$T/nsis-parts-normalized.sha256" \
+            --signed --sevenzip "$SZ"
       - name: Every PE inside the artefacts, classified (unsigned mode)
         if: env.SIGN != '1'
         run: |
@@ -1153,7 +1448,7 @@ jobs:
   # The signing checks and the upgrade from a previous public release are part 2's.
   verify-x64:
     name: verify x64 (windows-2025)
-    needs: [preflight, assemble]
+    needs: [preflight, package, assemble]
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -1162,6 +1457,8 @@ jobs:
       VERSION: ${{ needs.preflight.outputs.version }}
       ARCH: x64
       MACHINE: "0x8664"
+      # 1 in a signing mode: the installed PEs must be on the signed list of this architecture.
+      SIGN: ${{ needs.preflight.outputs.mode != 'unsigned' && '1' || '0' }}
     defaults:
       run:
         shell: bash
@@ -1194,6 +1491,19 @@ jobs:
           test "$(sha256sum "$T/assets/SHA256SUMS" | cut -d ' ' -f 1)" = "$SUMS" || { echo "SHA256SUMS is not the assemble job's"; exit 1; }
           (cd "$T/assets" && sha256sum -c SHA256SUMS)
           test "$(wc -l < "$T/assets/SHA256SUMS")" = 7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.SIGN == '1'
+        with:
+          name: signed-${{ env.ARCH }}
+          path: ${{ runner.temp }}/signed-${{ env.ARCH }}
+      - name: The signed list of this architecture, against the package job's output
+        if: env.SIGN == '1'
+        env:
+          SIGNED: ${{ env.ARCH == 'x64' && needs.package.outputs.signed_x64 || needs.package.outputs.signed_arm64 }}
+        run: |
+          test -n "$SIGNED"
+          test "$(sha256sum "$T/signed-$ARCH/signed.sha256" | cut -d ' ' -f 1)" = "$SIGNED" || { echo "signed.sha256 is not the sign job's"; exit 1; }
+          wc -l "$T/signed-$ARCH/signed.sha256"
       - name: The residue and PE scripts' own tests
         run: |
           python -I scripts/e7-residue.py --self-test
@@ -1314,6 +1624,17 @@ jobs:
           for f in THIRD-PARTY-NOTICES LICENSE-APACHE LICENSE-MIT; do cmp "$f" "$INST/$f"; done
           python -I scripts/e7-installer-check.py installed "$INST" "$VERSION"
           (cd "$INST" && python -I "$GITHUB_WORKSPACE/scripts/e7-pe-sections.py" --machine "$MACHINE" "${pes[@]}")
+          # Signing mode: every PE the installer put down, uninstall.exe included, is on this architecture's signed.sha256.
+          if [ "$SIGN" = 1 ]; then
+            python -I scripts/e7-artefacts.py nsis-parts "$INST" > "$T/installed-pes.txt"
+            n=0
+            while read -r h f; do
+              grep -q "^$h " "$T/signed-$ARCH/signed.sha256" || { echo "installed $f ($h) is not on signed.sha256"; exit 1; }
+              n=$((n + 1))
+            done < "$T/installed-pes.txt"
+            grep -q ' uninstall\.exe$' "$T/installed-pes.txt" || { echo "uninstall.exe is not among the installed PEs"; exit 1; }
+            echo "$n installed PEs, uninstall.exe included: all on the signed list of $ARCH"
+          fi
       # The user Path as e7-installer-check.py reads it (HKCU\Environment, read-only), its %VARS% expanded: the first
       # entry that holds lpk.exe is the one this job runs, and it must be the install's bin\.
       - name: lpk found through the user Path the installer wrote
@@ -1433,7 +1754,7 @@ jobs:
 
   verify-arm64:
     name: verify arm64 (windows-11-arm)
-    needs: [preflight, assemble]
+    needs: [preflight, package, assemble]
     runs-on: windows-11-arm
     timeout-minutes: 45
     env:
@@ -1442,6 +1763,8 @@ jobs:
       VERSION: ${{ needs.preflight.outputs.version }}
       ARCH: arm64
       MACHINE: "0xAA64"
+      # 1 in a signing mode: the installed PEs must be on the signed list of this architecture.
+      SIGN: ${{ needs.preflight.outputs.mode != 'unsigned' && '1' || '0' }}
     defaults:
       run:
         shell: bash
@@ -1479,6 +1802,19 @@ jobs:
           test "$(sha256sum "$T/assets/SHA256SUMS" | cut -d ' ' -f 1)" = "$SUMS" || { echo "SHA256SUMS is not the assemble job's"; exit 1; }
           (cd "$T/assets" && sha256sum -c SHA256SUMS)
           test "$(wc -l < "$T/assets/SHA256SUMS")" = 7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: env.SIGN == '1'
+        with:
+          name: signed-${{ env.ARCH }}
+          path: ${{ runner.temp }}/signed-${{ env.ARCH }}
+      - name: The signed list of this architecture, against the package job's output
+        if: env.SIGN == '1'
+        env:
+          SIGNED: ${{ env.ARCH == 'x64' && needs.package.outputs.signed_x64 || needs.package.outputs.signed_arm64 }}
+        run: |
+          test -n "$SIGNED"
+          test "$(sha256sum "$T/signed-$ARCH/signed.sha256" | cut -d ' ' -f 1)" = "$SIGNED" || { echo "signed.sha256 is not the sign job's"; exit 1; }
+          wc -l "$T/signed-$ARCH/signed.sha256"
       - name: The residue and PE scripts' own tests
         run: |
           python -I scripts/e7-residue.py --self-test
@@ -1603,6 +1939,17 @@ jobs:
           for f in THIRD-PARTY-NOTICES LICENSE-APACHE LICENSE-MIT; do cmp "$f" "$INST/$f"; done
           python -I scripts/e7-installer-check.py installed "$INST" "$VERSION"
           (cd "$INST" && python -I "$GITHUB_WORKSPACE/scripts/e7-pe-sections.py" --machine "$MACHINE" "${pes[@]}")
+          # Signing mode: every PE the installer put down, uninstall.exe included, is on this architecture's signed.sha256.
+          if [ "$SIGN" = 1 ]; then
+            python -I scripts/e7-artefacts.py nsis-parts "$INST" > "$T/installed-pes.txt"
+            n=0
+            while read -r h f; do
+              grep -q "^$h " "$T/signed-$ARCH/signed.sha256" || { echo "installed $f ($h) is not on signed.sha256"; exit 1; }
+              n=$((n + 1))
+            done < "$T/installed-pes.txt"
+            grep -q ' uninstall\.exe$' "$T/installed-pes.txt" || { echo "uninstall.exe is not among the installed PEs"; exit 1; }
+            echo "$n installed PEs, uninstall.exe included: all on the signed list of $ARCH"
+          fi
       # The user Path as e7-installer-check.py reads it (HKCU\Environment, read-only), its %VARS% expanded: the first
       # entry that holds lpk.exe is the one this job runs, and it must be the install's bin\.
       - name: lpk found through the user Path the installer wrote
