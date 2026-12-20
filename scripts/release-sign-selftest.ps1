@@ -293,7 +293,7 @@ Assert ($r.Rc -ne 0 -and $r.Out -match 'release asset') 'reconcile compares the 
 
 # 5. The azure backend: the pinned tools only, the design's command in a dry run, nothing signed, metadata not printed.
 $meta = Join-Path $Work 'metadata.json'
-Set-Content -LiteralPath $meta -Value '{"secret-marker-should-not-print": 1}' -Encoding ascii
+Set-Content -LiteralPath $meta -Value '{"Endpoint":"https://secret-marker-host.invalid","CodeSigningAccountName":"secret-marker-account","CertificateProfileName":"secret-marker-profile"}' -Encoding ascii
 $hg = Sha $g
 $azure = @('-Backend', 'azure', '-Metadata', $meta, '-DryRun', '-UnsignedList', $unsignedList, '-ToolsList', $toolsList, '-SignedList', $signedList)
 $rc = Sign ($azure + @('-SignTool', $signtool, '-Dlib', $dlib, $g))
