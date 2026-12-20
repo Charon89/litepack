@@ -874,6 +874,7 @@ jobs:
   refuse-arm64-on-x64:
     name: ARM64 installer refuses on x64 (windows-2025)
     needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 15
     # Without these, Git's bash turns `/S` into a path (S:/), and the installer runs with its UI and waits.
@@ -911,6 +912,7 @@ jobs:
   install-arm64:
     name: ARM64 install and uninstall (windows-11-arm)
     needs: [preflight, build-arm64, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.build-arm64.result == 'success' }}
     runs-on: windows-11-arm
     timeout-minutes: 30
     env:
@@ -1011,6 +1013,7 @@ jobs:
   assemble:
     name: release assets (windows-2025)
     needs: [preflight, tools, build-x64, build-arm64, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 30
     outputs:
@@ -1257,6 +1260,7 @@ jobs:
   smoke-x64:
     name: zips smoke x64 (windows-2025)
     needs: [preflight, assemble]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -1346,6 +1350,7 @@ jobs:
   smoke-arm64:
     name: zips smoke arm64 (windows-11-arm)
     needs: [preflight, assemble]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     runs-on: windows-11-arm
     timeout-minutes: 30
     env:
@@ -1449,6 +1454,7 @@ jobs:
   verify-x64:
     name: verify x64 (windows-2025)
     needs: [preflight, package, assemble]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.package.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -1755,6 +1761,7 @@ jobs:
   verify-arm64:
     name: verify arm64 (windows-11-arm)
     needs: [preflight, package, assemble]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.package.result == 'success' }}
     runs-on: windows-11-arm
     timeout-minutes: 45
     env:
