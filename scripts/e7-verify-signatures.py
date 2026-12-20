@@ -174,6 +174,7 @@ def cert_info(path):
     if not ps:
         raise Fail("no PowerShell to read the signing certificate with")
     env = dict(os.environ, LPK_VERIFY_FILE=str(path))
+    env.pop("PSModulePath", None)  # a parent pwsh 7's module path breaks Windows PowerShell's Security module
     r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", CERT_SCRIPT], capture_output=True, env=env)
     if r.returncode != 0:
         raise Fail(f"reading the certificate of {Path(path).name} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
