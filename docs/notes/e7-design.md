@@ -29,16 +29,30 @@ chain resolves). A rehearsal makes no attestation and no draft. One run at a tim
 | `attest` (tags only) | Linux; `id-token: write`, `attestations: write`, `contents: read` | `actions/attest@v4` provenance over every signed binary and every asset, SBOM attestations per binary [GH-ATT] (E8-6) |
 | `draft` (tags only; after `verify`, `attest`) | Linux; `contents: write`, `actions: read` | `scripts/memory-safety-statement.sh --since <previous tag>` into the notes (E8-7); `gh release create --draft --verify-tag` with the assets; `--prerelease` for a pre-release version |
 
-**What runs beside the credential.** Only `package` holds the signing identity, and it compiles nothing and downloads
-no tool: `cargo-tauri.exe`, `signtool` and the dlib come from `tools` and run only if their SHA-256 match, and the
-bundler reuses a complete NSIS cache, re-checking `NSIS.exe` and the plugin hashes it pins [T-NSIS-RS]. The one signer
-is `scripts/release-sign.ps1`, both for `package`'s own step and as Tauri's `signCommand`: a file whose SHA-256 is on
+**What runs beside the credential.** Only `sign` holds the signing identity (the one job with an environment,
+`id-token: write` and the secrets), and it does only what needs it: check its downloads, print the OIDC subject, log in,
+sign the PEs, bundle with the signer as `signCommand`, clear the Azure session, check what it uploads for the signing
+metadata, upload. Every later step (the 7-Zip comparisons, `nsis-parts`, the NSIS-cache checks, `installers.sha256`, the
+pre-sign uninstaller check) is in `package`, which has no credential and checks each download against `sign`'s job
+outputs. `sign` downloads and compiles nothing: its Python is the runner image's (found by path under
+`RUNNER_TOOL_CACHE`, 3.12 or later, its `-VV` printed), its cargo is the image's too (`RUSTUP_TOOLCHAIN=stable` beats
+`rust-toolchain.toml`; `RUSTUP_AUTO_INSTALL=0` and `CARGO_NET_OFFLINE=true` make a missing toolchain or a fetch fail),
+and `cargo-tauri.exe` comes from `tools` and is called by its path. `tauri bundle` runs `cargo metadata --no-deps
+--format-version 1` and, only without `--target`, `rustc -vV` (tauri-cli 2.12.4, `crates/tauri-cli/src/interface/rust.rs`);
+it compiles nothing. `signtool` and the dlib come from `tools` and run only if their SHA-256 match, and the bundler
+reuses a complete NSIS cache, re-checking `NSIS.exe` and the plugin hashes it pins [T-NSIS-RS]. The one signer is
+`scripts/release-sign.ps1`, both for `sign`'s own step and as Tauri's `signCommand`: a file whose SHA-256 is on
 `unsigned.sha256` or `tools.sha256` (the NSIS plugin DLLs the bundler signs) is signed, one already on `signed.sha256`
-is left alone, and anything else is refused, which fails the bundle. The uninstaller and the installer that makensis
-writes during the bundle cannot be on a list beforehand; the script accepts them only while that step runs, and the
-credential-free jobs check them: `assemble` requires every PE inside each installer to be on `signed.sha256`, and
-`verify` checks the uninstaller it installs. What stays trusted inside `package` is the pinned tauri-cli, NSIS and
-Microsoft's signing tools; its only action is `azure/login`, pinned by commit SHA like every other.
+is left alone, and anything else is refused, which fails the bundle; before each signature it keeps a copy of the file
+in a folder outside the window. The uninstaller and the installer that makensis writes during the bundle cannot be on a
+list beforehand; the script accepts them only while that step runs, and the credential-free jobs check them:
+`package` compares the pre-sign uninstaller with the installer's stub, `assemble` requires every PE inside each
+installer to be on that architecture's `signed.sha256`, and `verify` requires every PE it installs, `uninstall.exe`
+included, to be on it. **What stays trusted inside `sign`:** the runner image (its Python, cargo, bash, PowerShell, Azure
+CLI and 7-Zip), the pinned tauri-cli, NSIS (and `nsis_tauri_utils`) and Microsoft's signing tools (signtool and the
+dlib), the checked-out repository's scripts, and the actions it uses, each pinned by commit SHA (`actions/checkout`,
+`actions/download-artifact`, `actions/upload-artifact`, `azure/login`). Nothing else runs beside the token, which stays
+in the environment of the whole job: the job is as short as the work allows, and what follows the bundle is not in it.
 
 **Order of signatures.** Inner files before their containers, hashes after signatures, the updater's signature last:
 every executable and DLL is signed with an RFC 3161 timestamp before it is packaged; NSIS's uninstaller is signed while
