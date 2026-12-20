@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -1486,11 +1487,21 @@ impl Session {
             out.to_path_buf()
         };
         let open_path = write_path.clone();
+        // Set once the opener has created the file: the panic guard below removes a file only
+        // when this export made it. Declared before the writer, so on an unwind the writer
+        // (and its handle) is dropped first.
+        let made = Arc::new(AtomicBool::new(false));
+        let mut on_panic = RemoveOnUnwind {
+            path: &write_path,
+            made: Arc::clone(&made),
+            armed: true,
+        };
         let opener = move || {
             let f = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&open_path)?;
+            made.store(true, Ordering::SeqCst);
             if let Some(z) = zone {
                 lpk_core::motw::mark(&f, z);
             }
@@ -1533,6 +1544,8 @@ impl Session {
                 )
             })
         });
+        // Every path below handles the file itself; the guard is for a panic before this point.
+        on_panic.armed = false;
         match r {
             Ok(s) => Ok(s),
             Err((e, created)) => {
@@ -1593,13 +1606,13 @@ impl Session {
         if let Some(z) = self.out_zone() {
             lpk_core::motw::mark(&file, z);
         }
-        let g = match self.read_guard(&m.cancel) {
-            Ok(g) => g,
-            Err(e) => {
-                let _ = std::fs::remove_file(out);
-                return Err(e);
-            }
+        // Armed only once the copy is ours (a refused create-new removes nothing); an error, a
+        // cancel and a panic all remove it, and only a finished repair keeps it.
+        let mut remove = RemoveNew {
+            path: out,
+            armed: true,
         };
+        let g = self.read_guard(&m.cancel)?;
         let m = &g.monitor(m);
         let r = self.fork().and_then(|mut a| {
             let mut pace = Pace::new(m);
@@ -1607,13 +1620,9 @@ impl Session {
                 .map_err(fail)?
                 .ok_or_else(Error::cancelled)
         });
-        match r {
-            Ok((report, unrepairable)) => Ok((report, unrepairable.map(fail))),
-            Err(e) => {
-                let _ = std::fs::remove_file(out);
-                Err(e)
-            }
-        }
+        let (report, unrepairable) = r?;
+        remove.armed = false;
+        Ok((report, unrepairable.map(fail)))
     }
 
     /// The trailer chain, newest first (`.lpk` only). Exclusive: cancels and waits for the
@@ -1697,6 +1706,38 @@ fn selected(s: &Selection, id: u32, path: &str) -> bool {
         Selection::All => true,
         Selection::Globs(g) => g.matches(path),
         Selection::Ids(ids) => ids.contains(id),
+    }
+}
+
+/// Removes a file this call created and did not finish, on an error return and while a panic
+/// unwinds (the panic goes on); disarmed once the file is complete. A failed removal is not
+/// reported: the error or the panic that left the file unfinished is the one that matters.
+struct RemoveNew<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for RemoveNew<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
+}
+
+/// [`RemoveNew`] for a file an opener creates later: removes the file only if `made` says the
+/// opener created it, so a create-new refused on another process's file removes nothing.
+struct RemoveOnUnwind<'a> {
+    path: &'a Path,
+    made: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Drop for RemoveOnUnwind<'_> {
+    fn drop(&mut self) {
+        if self.armed && self.made.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(self.path);
+        }
     }
 }
 
