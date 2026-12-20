@@ -126,6 +126,8 @@ button.primary:hover:not(:disabled) {
 /* The command bar. */
 .actions {
   display: flex;
+  /* Wraps rather than pushing the last buttons (help, gear) out of the window. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 6px 10px;
@@ -143,7 +145,6 @@ button.primary:hover:not(:disabled) {
 }
 
 .actions .gear {
-  margin-left: auto;
   padding: 0 8px;
 }
 
@@ -675,11 +676,37 @@ main {
   background: rgba(0, 0, 0, 0.4);
 }
 
-.wizard > h2,
-.settings > h2 {
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   margin: 0 0 12px;
+}
+
+.dialog-head > h2 {
+  margin: 0;
   font: 600 18px/1.25 var(--display);
   font-stretch: 87.5%;
+}
+
+/* The help button (help.js): a small round "?" in the dialog's header, and the window's own in the
+   command bar, where it takes the place the gear had at the end. */
+button.help {
+  flex: none;
+  min-height: 28px;
+  padding: 0 6px;
+}
+
+.wizard button.help,
+.settings button.help {
+  min-height: 28px;
+  padding: 0 6px;
+}
+
+.actions .help {
+  margin-left: auto;
+  padding: 0 8px;
 }
 
 .wizard button,

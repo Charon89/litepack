@@ -32,6 +32,7 @@ pub mod create;
 pub mod extract;
 pub mod forward;
 pub mod grants;
+pub mod help;
 pub mod journal;
 pub mod maintain;
 pub mod open;

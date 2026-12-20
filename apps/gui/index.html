@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="main.js"></script>
 </head>
-<body>
+<body data-help="browser">
   <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
     <symbol id="i-open" viewBox="0 0 16 16"><path d="M1.5 13V3.5h4l1.5 1.5h6.5v2.5M1.5 13l2-5.5h12.5l-2 5.5z"></path></symbol>
     <symbol id="i-new" viewBox="0 0 16 16"><path d="M3 1.5h6.5L13 5v9.5H3zM9.5 1.5V5H13M8 8v4M6 10h4"></path></symbol>
@@ -20,6 +20,7 @@
     <symbol id="i-gear" viewBox="0 0 16 16"><path d="M6.7 3.4L7 1.5L9 1.5L9.3 3.4L10.3 3.8L11.9 2.7L13.3 4.1L12.2 5.7L12.6 6.7L14.5 7L14.5 9L12.6 9.3L12.2 10.3L13.3 11.9L11.9 13.3L10.3 12.2L9.3 12.6L9 14.5L7 14.5L6.7 12.6L5.7 12.2L4.1 13.3L2.7 11.9L3.8 10.3L3.4 9.3L1.5 9L1.5 7L3.4 6.7L3.8 5.7L2.7 4.1L4.1 2.7L5.7 3.8zM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"></path></symbol>
     <symbol id="i-search" viewBox="0 0 16 16"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5L14 14"></path></symbol>
     <symbol id="i-file" viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3"></path></symbol>
+    <symbol id="i-help" viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM6 6.2a2 2 0 1 1 2.9 1.8c-.6.3-.9.7-.9 1.4M8 11.5v.5"></path></symbol>
     <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.5 3.5h4.2l1.4 1.5h7.4v8.5h-13z"></path></symbol>
   </svg>
   <h1 class="sr-only" data-string="app.title"></h1>
@@ -34,6 +35,7 @@
       <button type="button" id="action-history" aria-keyshortcuts="Control+Shift+H"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-history"></use></svg><span data-string="maintain.history"></span></button>
       <button type="button" id="action-update" aria-keyshortcuts="Control+Shift+U"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-update"></use></svg><span data-string="maintain.update"></span></button>
     </span>
+    <button type="button" id="help-open" class="help" data-label="help.open"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-help"></use></svg></button>
     <button type="button" id="settings-open" class="gear" aria-haspopup="dialog" data-label="settings.open"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-gear"></use></svg></button>
   </div>
   <p id="shell-alert" class="shell-alert" role="alert" hidden></p>
@@ -100,8 +102,8 @@
     <span id="status" role="status" aria-live="polite"></span>
     <span id="selection" class="selection"></span>
   </footer>
-  <dialog id="settings" class="settings" aria-labelledby="settings-title">
-    <h2 id="settings-title" data-string="settings.title"></h2>
+  <dialog id="settings" class="settings" data-help="settings" aria-labelledby="settings-title">
+    <div class="dialog-head"><h2 id="settings-title" data-string="settings.title"></h2><button type="button" class="help" data-label="help.settings"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-help"></use></svg></button></div>
     <div class="settings-body">
       <label class="setting"><input id="update-check" type="checkbox"><span data-string="settings.updates"></span></label>
       <fieldset class="appearance" id="appearance">
@@ -118,14 +120,15 @@
     </div>
     <div class="settings-buttons"><button type="button" id="about-open" aria-haspopup="dialog" data-string="about.open"></button><button type="button" id="settings-close" class="primary" data-string="settings.close"></button></div>
   </dialog>
-  <dialog id="about" class="settings about" aria-labelledby="about-title">
-    <h2 id="about-title" data-string="about.title"></h2>
+  <dialog id="about" class="settings about" data-help="about" aria-labelledby="about-title">
+    <div class="dialog-head"><h2 id="about-title" data-string="about.title"></h2><button type="button" class="help" data-label="help.about"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-help"></use></svg></button></div>
     <div class="settings-body">
       <p id="about-version" class="about-version"></p>
       <p id="about-licence"></p>
       <p id="about-state"></p>
       <p id="about-settings" class="about-path" hidden></p>
       <p id="about-install" class="about-path" hidden></p>
+      <p id="about-alert" class="dialog-error" role="alert" hidden></p>
       <ul id="about-links" class="about-links" data-label="about.links"></ul>
       <section class="about-profile" aria-labelledby="about-profile-title">
         <h3 id="about-profile-title" data-string="about.profile.title"></h3>

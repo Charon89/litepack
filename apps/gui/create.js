@@ -12,6 +12,7 @@
 // then a summary with Open, Close and "Copy as command".
 
 import { announce, setPhase, trapTab } from "./a11y.js";
+import { dialogHead } from "./help.js";
 
 const KIB = 2 ** 10;
 const MB = 1000 * 1000;
@@ -78,6 +79,7 @@ export function createCreator(env) {
       return dialog;
     }
     dialog = el("dialog", { class: "wizard create", "aria-labelledby": "create-title", "aria-describedby": "create-body" });
+    dialog.dataset.help = "create";
     trapTab(dialog);
     live = el("p", { role: "status", class: "sr-only" });
     // Never detached: phase() replaces the other children around it.
@@ -128,7 +130,7 @@ export function createCreator(env) {
         first = b;
       }
     }
-    setPhase(d, live, el("h2", { id: "create-title", text: title }), el("div", { class: "wizard-body", id: "create-body" }, ...body), footer);
+    setPhase(d, live, dialogHead("create", "create-title", title), el("div", { class: "wizard-body", id: "create-body" }, ...body), footer);
     announce(d, live);
     if (!d.open) {
       opener = document.activeElement;
