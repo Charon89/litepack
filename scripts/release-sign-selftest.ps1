@@ -176,7 +176,7 @@ Assert ((Sign (@('-Backend', 'test', '-Thumbprint', $thumb, '-UnsignedList', 'un
 #     paths are refused for a list and for the metadata file.
 $hg0 = Sha $g
 Assert ((Sign ($common + @('-NsisStub', $u, $g))) -ne 0 -and $script:last -match 'not on the tools list' -and (Sha $g) -eq $hg0) 'an NSIS stub that is not on the tools list is refused'
-Assert ((Sign ($common + @('-DryRun', '-NsisStub', $t, $g))) -eq 0 -and (Sha $g) -eq $hg0) 'an NSIS stub that is on the tools list is accepted (dry run)'
+Assert ((Sign ($common + @('-DryRun', '-NsisStub', $mk, $g))) -eq 0 -and (Sha $g) -eq $hg0) 'an NSIS stub that is on the tools list is accepted (dry run)'
 $g5Base = @('-Backend', 'test', '-Thumbprint', $thumb, '-SignedList', $signedList)
 Assert ((Sign ($g5Base + @('-UnsignedList', '\dir\f', $f))) -ne 0 -and $script:last -match 'fully qualified') 'a rooted path without a drive (\dir\f) is refused'
 Assert ((Sign ($g5Base + @('-UnsignedList', 'C:f', $f))) -ne 0 -and $script:last -match 'fully qualified') 'a drive-relative path (C:f) is refused'
