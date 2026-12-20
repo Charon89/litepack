@@ -617,27 +617,30 @@ environment. An NSIS uninstaller cannot be built there, so its acceptance is a d
 
 ### The signing mode (E7-3 part 2a)
 
-**Which run signs.** `release.yml` signs on a `workflow_dispatch` run, in the `rehearsal` GitHub environment: its
-`package` job has `environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}`. A
-`pull_request` or `push` run evaluates the expression to an empty string, which gives a job with no environment and no
-deployment (shown by the probe job of run 50588087009 on 2026-12-20), and stays unsigned as before. The `rehearsal`
+**Which run signs.** `release.yml` signs on a `workflow_dispatch` run, in the `rehearsal` GitHub environment. The
+`preflight` job resolves one output, `mode` (`unsigned` for a push or pull_request, `rehearsal` for a
+`workflow_dispatch` run on a branch; a tag never resolves to `rehearsal`; part 2b-2 adds `release`), and the `sign` job
+(`if: needs.preflight.outputs.mode == 'rehearsal'`, `environment: ${{ needs.preflight.outputs.mode == 'rehearsal' &&
+'rehearsal' || '' }}`) and every later signing choice derive from it alone. An unsigned run skips `sign`; an empty
+environment expression gives a job with no environment and no deployment (shown by the probe job of run 50588087009 on
+2026-12-20). The `rehearsal`
 environment's secrets (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ARTIFACT_SIGNING_ENDPOINT`,
-`ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`) point at the Public Trust Test profile; only `package` has
+`ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`) point at the Public Trust Test profile; only `sign` has
 `id-token: write`, and `scripts/e7-preflight.py workflow` rejects an `environment:`, a `secrets.` reference or an
 `id-token` anywhere else (and any environment but the rehearsal one, any secret outside those six). The `release`
-environment and the `v*` tag trigger are part 2b's.
+environment and the `v*` tag trigger are part 2b-2's.
 
 **The tools** are fetched by the credential-free `tools` job (`scripts/e7-fetch-tools.py`) at the versions and SHA-256
 of `scripts/release-tools.env` (how each was computed is in that file): the NuGet packages
 `Microsoft.ArtifactSigning.Client` (the dlib, `bin/x64`) and `Microsoft.Windows.SDK.BuildTools` (`signtool.exe`,
 `bin/10.0.28000.0/x64`; the dlib needs a signtool newer than the 20348 SDK's), and NSIS 3.13 with `nsis_tauri_utils`
 from the URLs `tauri-bundler` pins, laid out as the folder the bundler caches. Everything is listed in `tools.sha256`.
-`package` checks it against that list and its job output, copies the NSIS folder to `%LOCALAPPDATA%\tauri\NSIS`
+`sign` checks it against that list and its job output, copies the NSIS folder to `%LOCALAPPDATA%\tauri\NSIS`
 (every file checked again), and the bundle step fails if the bundler's log says it downloaded NSIS; the cache is
 checked again after the bundles. The dlib asks for .NET 10 or later (its `runtimeconfig.json`); the runners' installed
-runtimes are printed by the `tools` and `package` jobs.
+runtimes are printed by the `tools` and `sign` jobs.
 
-**The signing job.** In signing mode `package` prints the OIDC token's `sub` claim and nothing else
+**The signing job.** In signing mode `sign` (part 2b-1 split it from `package`, below) prints the OIDC token's `sub` claim and nothing else
 (`scripts/e7-oidc-sub.py`: the claim is what an Entra federated credential is written from, since repositories
 created after 2026-07-15 have a subject with owner and repository IDs), logs in with `azure/login` (OIDC, secrets
 only), writes `metadata.json` under `RUNNER_TEMP` (never printed or uploaded), signs the six PEs of each architecture
@@ -646,7 +649,7 @@ into the overlay by `scripts/e7-nsis-overlay.py --sign-script`) pointing at the 
 on the private `TEMP` folder of that one command (which must be empty after each bundle, and is then removed).
 The Artifact Signing dlib echoes the metadata file's keys and values on every signature; `release-sign.ps1` drops that
 block from signtool's output (`scripts/release-sign-output.ps1`), each bundle step fails if its log names one of the
-three keys, and a step before the uploads checks every text file the job uploads, by key name only. The Azure session
+three keys (and, from part 2b-1, replaces the metadata file's values and the endpoint's host in every other line), and a step before the uploads checks every non-PE file the job uploads for the key names and for the values (see the guard below). The Azure session
 is cleared right after the bundle step (`az account clear`). `--no-binary-patching` stays. It uploads `signed-x64` and
 `signed-arm64` (the signed PEs, `shipped.sha256` with their six hashes, and `signed.sha256` with everything the job
 signed) and the installers.
@@ -659,7 +662,51 @@ chain's root is not trusted: `scripts/e7-test-root.py` reads it from a signed fi
 SHA-256, and `assemble` imports it into the runner's machine root store only if that SHA-256 equals
 `REHEARSAL_TEST_ROOT_SHA256` in `release-identity.env`. While that value is empty the step prints the SHA-256 and
 fails, and the controller commits it. `smoke-*` and `verify-*` run the signed assets and do not verify signatures yet
-(they need no root); the installed-file signature checks are part 2b's.
+(they need no root); the `verify-*` jobs require every installed PE on `signed.sha256` (part 2b-1, below).
 
-**What part 2b adds:** the `v*` tag trigger and the `release` environment, attestations, the draft release, the
-updater signature, and the signature checks of `verify` on the installed files.
+### The hardening before production (E7-3 part 2b-1)
+
+**The job split.** `sign` (environment, `id-token: write`, the secrets) does the credentialed work only (see design
+section 1, "What runs beside the credential"); `package` (read-only, no environment) does everything after the bundle and
+checks every download against `sign`'s outputs: `shipped_*`, `signed_*`, `ledger_*`, `presign_*` (the lists of each
+architecture) and `setups` (the two installers' list). In unsigned mode `package` bundles with `--no-sign` itself (one
+job: nothing there is credentialed, so there is nothing to separate). `sign`'s bundle logs are not uploaded (the job log,
+which GitHub masks, is enough); the unsigned run's logs and overlays still are. `package` forwards the signed lists'
+hashes as its own outputs, so later jobs still `need` `package` only.
+
+**What `sign` uses.** The image's Python by path (3.12 or later, the highest under `RUNNER_TOOL_CACHE`), the image's cargo
+(`RUSTUP_TOOLCHAIN=stable`, `RUSTUP_AUTO_INSTALL=0`, `CARGO_NET_OFFLINE=true`), `cargo-tauri.exe` from `tools` by path; no
+`setup-python`, no pip, no rustup download. The bundle step also fails if its log shows a crate or toolchain download.
+
+**The identity pins.** `scripts/signing-identity*.json` pin the subject, the issuer and `ekus`, the closed set of the
+leaf's EKUs: the verifier requires the leaf's EKUs to equal it (a missing, an extra or a wrong one fails). Artifact
+Signing's profile EKU (`1.3.6.1.4.1.311.97.*`) is unique to the certificate profile, so it identifies the profile, not
+just any code-signing certificate (Microsoft Learn, "Artifact Signing certificate management", 2026-11-24). The rehearsal
+pins the three the Public Trust Test profile carries. Production expects `1.3.6.1.5.5.7.3.3`, `1.3.6.1.4.1.311.97.1.0`
+and the profile's own OID, and is left empty: `assemble` prints the leaf's subject, issuer and every EKU before it
+verifies, the first production signing shows what to pin, and until then verification fails closed with a message naming
+them. `1.3.6.1.4.1.311.10.3.13` is not expected in production: Microsoft's documentation does not say Public Trust leaves
+carry it. Signed lists are per architecture (`--signed x64=... --signed arm64=...`): a PE must be on its own
+architecture's list. In any mode but `rehearsal` the verifier refuses a chain that contains the committed test root by its
+SHA-256 (`REHEARSAL_TEST_ROOT_SHA256`), whatever the store holds; the test-root import runs in `rehearsal` mode only.
+`--allow-file` takes `name=sha256`: `modern-wizard.bmp` passes only with the SHA-256 `tools.sha256` lists for NSIS's
+`Contrib/Graphics/Wizard/win.bmp`, which the Modern UI copies to `$PLUGINSDIR\modern-wizard.bmp`.
+
+**`pes` in signing mode.** `.dep-v0` and the machine are checked on each `signed-<arch>` PE; `e7-artefacts.py pes
+--signed` runs the shipped class against `shipped.sha256` (the signed bytes), compares each NSIS plugin with the
+installation's file by its hash without the signature (`strip_signature`: the certificate table cut off, the CheckSum and
+the security directory entry zeroed, padded to 8), and compares the uninstaller with the signed installer's stub (CheckSum,
+`.rsrc` and the security directory entry may differ). `package` also runs `presign-uninstaller`: the copy of the
+uninstaller the signer kept before it signed is an NSIS uninstaller of the signed installer's stub, and the installer's
+`uninstall.exe` equals it apart from the signature.
+
+**The metadata guard.** `sign` fails if any non-PE file it uploads names a metadata key or holds a value of the three
+secrets (the endpoint URL, the account and profile names, case-sensitive) or the endpoint's host (case-insensitive); the
+values must be non-empty and are never printed (only file names and counts). The signer also redacts those values from
+signtool's output, drops a `"Metadata":` block whose `{` is on the next line, and prints how many lines it withheld.
+
+**The verify jobs** download `signed-<arch>`, check `signed.sha256` against `package`'s output, and require every PE the
+installer wrote (found by content, `uninstall.exe` included) to be on it.
+
+**What part 2b-2 adds:** the `v*` tag trigger and the `release` environment, attestations, the draft release, the updater
+signature.

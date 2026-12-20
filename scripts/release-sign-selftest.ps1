@@ -293,7 +293,7 @@ Assert ($r.Rc -ne 0 -and $r.Out -match 'release asset') 'reconcile compares the 
 
 # 5. The azure backend: the pinned tools only, the design's command in a dry run, nothing signed, metadata not printed.
 $meta = Join-Path $Work 'metadata.json'
-Set-Content -LiteralPath $meta -Value '{"secret-marker-should-not-print": 1}' -Encoding ascii
+Set-Content -LiteralPath $meta -Value '{"Endpoint":"https://secret-marker-host.invalid","CodeSigningAccountName":"secret-marker-account","CertificateProfileName":"secret-marker-profile"}' -Encoding ascii
 $hg = Sha $g
 $azure = @('-Backend', 'azure', '-Metadata', $meta, '-DryRun', '-UnsignedList', $unsignedList, '-ToolsList', $toolsList, '-SignedList', $signedList)
 $rc = Sign ($azure + @('-SignTool', $signtool, '-Dlib', $dlib, $g))
@@ -319,7 +319,7 @@ function Zip([string]$folder, [string]$name, [string[]]$files) {
 }
 function Verifier([string]$folder, [string]$list, [string]$subj, [string[]]$extra = @()) {
     return (Py (@($verifier, $folder, '--signed', $list, '--subject', $subj, '--issuer', 'CN=LitePack Test',
-        '--eku', '1.3.6.1.5.5.7.3.3', '--signtool', $signtool) + $extra))
+        '--eku', '1.3.6.1.5.5.7.3.3', '--mode', 'selftest', '--signtool', $signtool) + $extra))
 }
 $zipName = "litepack-$ver-windows-x64-cli.zip"
 
@@ -352,10 +352,10 @@ $r = Verifier $good $signedList 'CN=Someone Else'
 Assert ($r.Rc -ne 0 -and $r.Out -match "expected 'CN=Someone Else'") 'verifier fails on a wrong expected subject'
 $r = Verifier $good $signedList 'CN=LitePack Test, O=Nobody, C=ZZ'
 Assert ($r.Rc -ne 0 -and $r.Out -match 'signed by') 'verifier compares the full DN: a longer expected DN does not match'
-$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=Other CA', '--eku', '1.3.6.1.5.5.7.3.3', '--signtool', $signtool)
+$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=Other CA', '--eku', '1.3.6.1.5.5.7.3.3', '--mode', 'selftest', '--signtool', $signtool)
 Assert ($r.Rc -ne 0 -and $r.Out -match 'issued by') 'verifier fails on a wrong issuer'
-$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=LitePack Test', '--eku', '1.2.3.4', '--signtool', $signtool)
-Assert ($r.Rc -ne 0 -and $r.Out -match 'lack 1.2.3.4') 'verifier fails on a missing EKU'
+$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=LitePack Test', '--eku', '1.2.3.4', '--mode', 'selftest', '--signtool', $signtool)
+Assert ($r.Rc -ne 0 -and $r.Out -match "missing \['1\.2\.3\.4'\]") 'verifier fails on a missing EKU (the pinned set is closed)'
 
 # A zip inside the asset is refused unless allow-listed, whatever it holds.
 $nestedDir = Join-Path $Work 'assets-nested'
@@ -417,8 +417,39 @@ foreach ($code in 0, 3) {
 }
 Assert (@(Remove-SigningMetadata @('a', '"Metadata": {', '"Endpoint": "v"')).Count -eq 1) 'an unterminated metadata block drops the rest of the output'
 
+# 6b. The metadata file's VALUES are redacted from lines that name no key; the "Metadata": / "{" shape; the count.
+$metaFile = Join-Path $Work 'fake-metadata.json'
+Set-Content -LiteralPath $metaFile -Encoding ascii -Value '{"Endpoint":"https://fake-host.invalid","CodeSigningAccountName":"fake-account-value","CertificateProfileName":"fake-profile-value"}'
+Initialize-Redaction $metaFile
+$kept = @(Remove-SigningMetadata @(
+    'Azure.RequestFailedException: No such host is known. (fake-host.invalid:443)',
+    'POST https://FAKE-HOST.INVALID/codesigningaccounts/fake-account-value/certificateprofiles/fake-profile-value/sign',
+    'a plain line'))
+Assert ($kept.Count -eq 3 -and (($kept -join "`n") -notmatch '(?i)fake-host|fake-account-value|fake-profile-value')) 'redaction: the endpoint host (any case), the account and the profile name are gone from lines that name no key'
+Assert ($kept[0] -match '\(<redacted>:443\)' -and $kept[2] -eq 'a plain line') 'redaction: the value becomes <redacted>, other lines are untouched'
+$script:Withheld = 0
+$shape = @(Remove-SigningMetadata @('a', '"Metadata":', '{', '"CodeSigningAccountName":', '"fake-account-value",', '}', 'b'))
+Assert ($shape.Count -eq 2 -and $shape[0] -eq 'a' -and $shape[1] -eq 'b') 'a "Metadata": line with its { on the next line drops the whole block'
+Assert ($script:Withheld -eq 5) 'the count of withheld lines is kept (5 for that block)'
+$noBlock = @(Remove-SigningMetadata @('"Metadata": null', 'kept'))
+Assert ($noBlock.Count -eq 1 -and $noBlock[0] -eq 'kept') 'a "Metadata" line with no block is dropped alone and does not swallow the lines after it'
+$all = @(Invoke-FilteredSignTool $pwshExe @('-NoProfile', '-File', $fakeDlib, '0') 6>&1)
+Assert ((($all | ForEach-Object { "$_" }) -join "`n") -match 'release-sign: \d+ lines of signtool output withheld') 'signtool output: the number of withheld lines is printed'
+Initialize-Redaction $metaFile -Require
+Assert ($script:RedactValues.Count -eq 3 -and $script:RedactHosts.Count -eq 1) 'redaction -Require: three values and a host are read from a complete metadata file'
+$badMeta = Join-Path $Work 'bad-metadata.json'
+Set-Content -LiteralPath $badMeta -Encoding ascii -Value '{"Endpoint":"https://fake-host.invalid","CertificateProfileName":"fake-profile-value"}'
+$threw = $false
+try { Initialize-Redaction $badMeta -Require } catch { $threw = $true }
+Assert $threw 'redaction -Require: a metadata file that lacks a key fails'
+Set-Content -LiteralPath $badMeta -Encoding ascii -Value '{"Endpoint":"not a url","CodeSigningAccountName":"fake-account-value","CertificateProfileName":"fake-profile-value"}'
+$threw = $false
+try { Initialize-Redaction $badMeta -Require } catch { $threw = $true }
+Assert $threw 'redaction -Require: an endpoint that is not a URL (no host) fails'
+Initialize-Redaction $null
+
 # A block swallowed by a syntax slip must fail the job: the number of checks is a constant.
-$expected = 110
+$expected = 119
 if ($script:count -ne $expected) { throw "FAILED: $script:count checks ran, $expected expected" }
 Write-Host "release-sign self-test: $script:count checks passed"
 exit 0

@@ -7,9 +7,9 @@ duration or size not confirmed on the vendor's own page is marked *unverified*. 
 
 ## 1. The release workflow (E7-2, E7-3, E8-6, E8-8)
 
-**Trigger.** A tag `v<semver>` on a commit of `main` runs `.github/workflows/release.yml`, and its `package` job enters
+**Trigger.** A tag `v<semver>` on a commit of `main` runs `.github/workflows/release.yml`, and its `sign` job enters
 the `release` environment, which admits `v*` tags only [GH-ENV]. A `workflow_dispatch` on a branch is a rehearsal: its
-`package` job enters a `rehearsal` environment instead, whose federated credential holds the signer role on the Public
+`sign` job enters a `rehearsal` environment instead, whose federated credential holds the signer role on the Public
 Trust Test profile alone (roles are assigned per certificate profile [AS-RR]), so a branch run cannot reach the
 production profile even with an edited workflow file. Test-profile certificates are not trusted by default and carry
 the lifetime EKU [AS-RR][AS-TM], so in a rehearsal `assemble` and `verify` first import the test chain's root into the
@@ -23,22 +23,38 @@ chain resolves). A rehearsal makes no attestation and no draft. One run at a tim
 | `preflight` | Linux; `contents: read`; none | tag = workspace version = `tauri.conf.json`'s = each manifest template's; the tagged commit is on `main`; `scripts/third-party-notices.sh --check`, `check-unsafe.sh`, `check-release-hooks.sh` widened to `lpk-gui` (no E5-11 driver switch in a release build, the review's condition in `docs/STATUS.md`) |
 | `tools` | `windows-2025`; `contents: read`; none | `cargo install tauri-cli --version 2.12.4 --locked`; NSIS 3.13 and `nsis_tauri_utils` 0.5.3 fetched from the URLs the bundler pins and checked against its own SHA-1 values [T-NSIS-RS]; the Artifact Signing dlib package and the SDK build tools' `signtool` from NuGet [AS-INT]; uploads them with `tools.sha256`, the SHA-256 of every file |
 | `build` ×2 (x64, ARM64) | `windows-2025`; `contents: read`; none | `scripts/repro-build.sh` with `cargo auditable` for `lpk`, `lpk-check`, `lpk-worker` (and `lpk-worker-libarchive` after E4-4) and `lpk_shell.dll`; `cargo tauri build --no-bundle` for `lpk-gui.exe` twice (with the updater, and without it for the MSIX, §4); ARM64 cross-built as `release-checks.yml` does (D-107 (3)); `check-worker-symbols.sh`; one CycloneDX SBOM per binary (`cargo cyclonedx --describe binaries --target …` [CDX]); uploads `unsigned-<arch>` with `unsigned.sha256` |
-| `package` | `windows-2025`; environment `release` (owner's approval) or `rehearsal`; `id-token: write`, `contents: read`; OIDC, no stored secret | checks every downloaded file against `tools.sha256` and `unsigned.sha256`; signs the listed PEs; builds and signs the sparse package (§4); puts the checked NSIS where the bundler looks; runs the checked `cargo-tauri.exe bundle --no-binary-patching` per architecture (§3); uploads the signed files, the installers and `signed.sha256` |
+| `sign` | `windows-2025`; environment `release` (owner's approval) or `rehearsal`; `id-token: write`, `contents: read`; OIDC, no stored secret | checks every downloaded file against `tools.sha256` and `unsigned.sha256`; signs the listed PEs; builds and signs the sparse package (§4); puts the checked NSIS where the bundler looks; runs the checked `cargo-tauri.exe bundle --no-binary-patching` per architecture (§3); keeps a copy of each file before it signs it; clears the Azure session; checks that no uploaded non-PE file names a signing key or holds a signing value; uploads the signed files, the installers, `signed.sha256`, the ledgers and the pre-sign copies, each list's SHA-256 a job output |
+| `package` | `windows-2025`; `contents: read`; none | checks every download against `sign`'s job outputs; compares each signed shipped PE with the build's bytes apart from the signature; the pre-sign uninstaller and installer against the signed installer; the 7-Zip comparisons, `nsis-parts`, `installers.sha256` (unsigned mode: bundles with `--no-sign` itself) |
 | `assemble` | `windows-2025`; `contents: read`; none | the zips (§5) and the unsigned Store bundle (§4) from the signed files; unpacks every installer and zip; the verification below; `SHA256SUMS` |
 | `verify` ×2 | `windows-2025`, `windows-11-arm`; `contents: read`; none | silent install, `lpk` from PATH, a round trip, the GUI smoke (`crates/lpk-gui/smoke.sh`), a foreign archive through the installed worker, upgrade from the previous public release when one exists, silent uninstall and the residue diff (§3); every installed PE on `signed.sha256` and the installed uninstaller signed; the portable snapshot (§5); the ARM64 machine check of `release-checks.yml` |
 | `attest` (tags only) | Linux; `id-token: write`, `attestations: write`, `contents: read` | `actions/attest@v4` provenance over every signed binary and every asset, SBOM attestations per binary [GH-ATT] (E8-6) |
 | `draft` (tags only; after `verify`, `attest`) | Linux; `contents: write`, `actions: read` | `scripts/memory-safety-statement.sh --since <previous tag>` into the notes (E8-7); `gh release create --draft --verify-tag` with the assets; `--prerelease` for a pre-release version |
 
-**What runs beside the credential.** Only `package` holds the signing identity, and it compiles nothing and downloads
-no tool: `cargo-tauri.exe`, `signtool` and the dlib come from `tools` and run only if their SHA-256 match, and the
-bundler reuses a complete NSIS cache, re-checking `NSIS.exe` and the plugin hashes it pins [T-NSIS-RS]. The one signer
-is `scripts/release-sign.ps1`, both for `package`'s own step and as Tauri's `signCommand`: a file whose SHA-256 is on
+**What runs beside the credential.** Only `sign` holds the signing identity (the one job with an environment,
+`id-token: write` and the secrets), and it does only what needs it: check its downloads, print the OIDC subject, log in,
+sign the PEs, bundle with the signer as `signCommand`, clear the Azure session, check what it uploads for the signing
+metadata, upload. Every later step (the 7-Zip comparisons, `nsis-parts`, the NSIS-cache checks, `installers.sha256`, the
+pre-sign uninstaller check) is in `package`, which has no credential and checks each download against `sign`'s job
+outputs. `sign` downloads and compiles nothing: its Python is the runner image's (found by path under
+`RUNNER_TOOL_CACHE`, 3.12 or later, its `-VV` printed), its cargo is the image's too (`RUSTUP_TOOLCHAIN=stable` beats
+`rust-toolchain.toml`; `RUSTUP_AUTO_INSTALL=0` and `CARGO_NET_OFFLINE=true` make a missing toolchain or a fetch fail),
+and `cargo-tauri.exe` comes from `tools` and is called by its path. `tauri bundle` runs `cargo metadata --no-deps
+--format-version 1` and, only without `--target`, `rustc -vV` (tauri-cli 2.12.4, `crates/tauri-cli/src/interface/rust.rs`);
+it compiles nothing. `signtool` and the dlib come from `tools` and run only if their SHA-256 match, and the bundler
+reuses a complete NSIS cache, re-checking `NSIS.exe` and the plugin hashes it pins [T-NSIS-RS]. The one signer is
+`scripts/release-sign.ps1`, both for `sign`'s own step and as Tauri's `signCommand`: a file whose SHA-256 is on
 `unsigned.sha256` or `tools.sha256` (the NSIS plugin DLLs the bundler signs) is signed, one already on `signed.sha256`
-is left alone, and anything else is refused, which fails the bundle. The uninstaller and the installer that makensis
-writes during the bundle cannot be on a list beforehand; the script accepts them only while that step runs, and the
-credential-free jobs check them: `assemble` requires every PE inside each installer to be on `signed.sha256`, and
-`verify` checks the uninstaller it installs. What stays trusted inside `package` is the pinned tauri-cli, NSIS and
-Microsoft's signing tools; its only action is `azure/login`, pinned by commit SHA like every other.
+is left alone, and anything else is refused, which fails the bundle; before each signature it keeps a copy of the file
+in a folder outside the window. The uninstaller and the installer that makensis writes during the bundle cannot be on a
+list beforehand; the script accepts them only while that step runs, and the credential-free jobs check them:
+`package` compares the pre-sign uninstaller with the installer's stub, `assemble` requires every PE inside each
+installer to be on that architecture's `signed.sha256`, and `verify` requires every PE it installs, `uninstall.exe`
+included, to be on it. **What stays trusted inside `sign`:** the runner image (its Python, cargo, bash, PowerShell, Azure
+CLI; not 7-Zip, which `sign` does not run), the image's own `signtool`, which the bundler calls to verify each
+resource it signs, the pinned tauri-cli, NSIS (and `nsis_tauri_utils`) and Microsoft's signing tools (signtool and the
+dlib), the checked-out repository's scripts, and the actions it uses, each pinned by commit SHA (`actions/checkout`,
+`actions/download-artifact`, `actions/upload-artifact`, `azure/login`). Nothing else runs beside the token, which stays
+in the environment of the whole job: the job is as short as the work allows, and what follows the bundle is not in it.
 
 **Order of signatures.** Inner files before their containers, hashes after signatures, the updater's signature last:
 every executable and DLL is signed with an RFC 3161 timestamp before it is packaged; NSIS's uninstaller is signed while
@@ -142,10 +158,10 @@ or publisher name as a business [POL].
 | Item | Lives in | Held by | Used by |
 |---|---|---|---|
 | Identity validation, certificate profile | the owner's Azure subscription | the owner (MFA) | — |
-| Permission to sign | an Entra app registration whose federated credential names this repository's `release` environment and whose only role is Artifact Signing Certificate Profile Signer on the production profile [AS-RR] | the owner | `package` on a tag, over OIDC; GitHub stores only the client, tenant and subscription IDs |
-| Permission to rehearse | a second app registration, federated with the `rehearsal` environment, the signer role on the Public Trust Test profile only [AS-RR] | the owner | `package` on a branch run |
-| `release` environment | repository settings: reviewer the owner (self-review allowed), deployment tags `v*` [GH-ENV] | the owner | `package` on a tag |
-| `rehearsal` environment | repository settings: branches allowed, no tags; no reviewer, since its signatures are untrusted off the runner and lapse with their 72-hour certificates [AS-TM][AS-RR][AS-CM] | the owner | `package` on a branch run |
+| Permission to sign | an Entra app registration whose federated credential names this repository's `release` environment and whose only role is Artifact Signing Certificate Profile Signer on the production profile [AS-RR] | the owner | `sign` on a tag, over OIDC; GitHub stores only the client, tenant and subscription IDs |
+| Permission to rehearse | a second app registration, federated with the `rehearsal` environment, the signer role on the Public Trust Test profile only [AS-RR] | the owner | `sign` on a branch run |
+| `release` environment | repository settings: reviewer the owner (self-review allowed), deployment tags `v*` [GH-ENV] | the owner | `sign` on a tag |
+| `rehearsal` environment | repository settings: branches allowed, no tags; no reviewer, since its signatures are untrusted off the runner and lapse with their 72-hour certificates [AS-TM][AS-RR][AS-CM] | the owner | `sign` on a branch run |
 | Updater (minisign) private key | removable media, encrypted with the key's password, two copies; plugged in only to sign, in a session with no agent running; never in git or GitHub (decision (f); §10 Q7) | the owner | `scripts/updater-sign.sh` (§6) |
 | Agents' GitHub token | a fine-grained token for this repository without the Deployments permission, which approving a pending deployment needs [GH-PAT] (a classic token with `repo` can approve [GH-REV]); the owner's own credential never reaches an agent session | the owner | agents and build scripts on the owner's machine |
 | Updater public key | `plugins.updater.pubkey` in `tauri.conf.json` (the content, not a path [T-UPD]) | git | the GUI |

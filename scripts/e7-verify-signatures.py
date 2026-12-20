@@ -57,6 +57,7 @@ import importlib.util
 import json
 import os
 import re
+import base64
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,7 @@ def _load(name, file):
 
 
 art = _load("e7_artefacts", "e7-artefacts.py")
+testroot = _load("e7_test_root", "e7-test-root.py")
 Fail = art.Fail
 
 CHAIN_HEADER = "Signing Certificate Chain:"
@@ -171,11 +173,30 @@ def run_signtool(exe, path):
 
 
 CERT_SCRIPT = (
-    "$s = Get-AuthenticodeSignature -LiteralPath $env:LPK_VERIFY_FILE; $c = $s.SignerCertificate; "
+    "$s = Get-AuthenticodeSignature -LiteralPath $env:LPK_VERIFY_FILE; $c = $s.SignerCertificate; $chain = @(); $selfsigned = $false; "
+    "if ($c) { $ch = New-Object System.Security.Cryptography.X509Certificates.X509Chain; "
+    "$ch.ChainPolicy.RevocationMode = 'NoCheck'; "
+    "foreach ($b in ($env:LPK_VERIFY_EXTRA -split ';' | Where-Object { $_ })) { "
+    "[void]$ch.ChainPolicy.ExtraStore.Add((New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (,[Convert]::FromBase64String($b)))) }; "
+    "[void]$ch.Build($c); $top = $ch.ChainElements[$ch.ChainElements.Count - 1].Certificate; "
+    "$selfsigned = ($top.Subject -eq $top.Issuer); "
+    "$sha = [System.Security.Cryptography.SHA256]::Create(); "
+    "$chain = @($ch.ChainElements | ForEach-Object { ([BitConverter]::ToString($sha.ComputeHash($_.Certificate.RawData)) -replace '-', '').ToLowerInvariant() }) }; "
     "[pscustomobject]@{ Status = $s.Status.ToString(); "
     "Subject = $(if ($c) { $c.Subject } else { $null }); Issuer = $(if ($c) { $c.Issuer } else { $null }); "
-    "Eku = @($(if ($c) { $c.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId } })) } | ConvertTo-Json -Compress"
+    "Eku = @($(if ($c) { $c.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId } })); "
+    "Chain = @($chain); RootSelfSigned = [bool]$selfsigned } | ConvertTo-Json -Compress"
 )
+
+
+def embedded_certs(path):
+    """The DER certificates of the file's own certificate table (PKCS#7 `certificates`: the chain Authenticode embeds,
+    the root included; scripts/e7-test-root.py reads the same place). [] for a file with no signature."""
+    try:
+        data = Path(path).read_bytes()
+        return list(testroot.certificates(testroot.security_blob(data)))
+    except SystemExit:
+        return []
 
 
 def cert_info(path):
@@ -184,7 +205,9 @@ def cert_info(path):
     ps = shutil.which("pwsh") or shutil.which("powershell")
     if not ps:
         raise Fail("no PowerShell to read the signing certificate with")
-    env = dict(os.environ, LPK_VERIFY_FILE=str(path))
+    embedded = embedded_certs(path)
+    env = dict(os.environ, LPK_VERIFY_FILE=str(path),
+               LPK_VERIFY_EXTRA=";".join(base64.b64encode(c).decode("ascii") for c in embedded))
     if Path(ps).stem.lower() == "powershell":
         env.pop("PSModulePath", None)  # a parent pwsh 7's module path breaks Windows PowerShell's Security module
     r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", CERT_SCRIPT], capture_output=True, env=env)
@@ -193,6 +216,10 @@ def cert_info(path):
     info = json.loads(r.stdout.decode("utf-8", "replace"))
     eku = info.get("Eku")
     info["Eku"] = [eku] if isinstance(eku, str) else list(eku or [])
+    chain = info.get("Chain")
+    info["Chain"] = [chain] if isinstance(chain, str) else list(chain or [])
+    info["Embedded"] = [hashlib.sha256(c).hexdigest() for c in embedded]
+    info["RootSelfSigned"] = bool(info.get("RootSelfSigned"))
     return info
 
 
@@ -260,24 +287,46 @@ def archive_kind(path):
     return None
 
 
+def pinned_ekus(identity):
+    """The closed set of EKU OIDs an identity pins: `ekus` (a list), or the older single `eku` string."""
+    out = [str(x).strip() for x in (identity.get("ekus") or []) if str(x).strip()]
+    one = (identity.get("eku") or "").strip()
+    if one and one not in out:
+        out.append(one)
+    return set(out)
+
+
 def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset(), sevenzip=None, allow_unpinned=False,
-          extra_files=frozenset()):
+          extra_files=None, refuse_roots=frozenset(), require_roots=frozenset(), require_selfsigned=False):
     """(lines, errors) over unpacked artefacts. `verify(path)` returns (rc, text) of signtool for one file,
-    `certinfo(path)` the certificate's {'Subject', 'Issuer', 'Eku'}; `identity` is {'subject', 'issuer', 'eku'}
-    (issuer and eku may be empty: unpinned); `allow` is the set of SHA-256 of nested archives that may exist."""
+    `certinfo(path)` the certificate's {'Subject', 'Issuer', 'Eku', 'Chain'}; `identity` is {'subject', 'issuer',
+    'ekus'} (issuer and ekus may be empty: unpinned; the leaf's EKUs must equal the pinned set exactly); `allow` is the
+    set of SHA-256 of nested archives that may exist; `signed` is a set of SHA-256 or {arch: set} (an artefact's PEs
+    must be on its own architecture's list); `extra_files` is {base name: SHA-256} of non-PE files that may exist (a
+    name passes only with that content); `refuse_roots` is the SHA-256 of certificates that neither the built chain
+    nor the file's own embedded certificates may contain; `require_roots` must be found on EVERY signed PE, in the
+    chain or the embedded set (the rehearsal's positive control: it proves the detection sees the test root);
+    `require_selfsigned`: the built chain must end in a self-signed certificate (a partial chain fails)."""
     lines, errors, cache = [], [], {}
+    extra_files = dict(extra_files or {})
+    refuse_roots = {r.lower() for r in refuse_roots}
+    require_roots = {r.lower() for r in require_roots}
+    archs = {a.name: a.arch for a in artefacts}
     want = norm_dn(identity.get("subject", ""))
     if not want:
         return lines, ["the expected subject is not set (placeholder): pin it in scripts/signing-identity.json"]
     want_issuer = norm_dn(identity.get("issuer", ""))
-    want_eku = (identity.get("eku") or "").strip()
-    for what, v in (("issuer", want_issuer), ("eku", want_eku)):
+    want_ekus = pinned_ekus(identity)
+    for what, v in (("issuer", want_issuer), ("eku", want_ekus)):
         if not v and not allow_unpinned:
-            return lines, [f"the expected {what} is not pinned: fill scripts/signing-identity.json, or pass "
-                           f"--allow-unpinned (the rehearsal's first run only; the subject is always required)"]
+            return lines, [f"the expected {what} is not pinned: fill scripts/signing-identity.json (for the EKUs: the "
+                           f"leaf's full EKU list, which assemble prints before it verifies: the code signing OID "
+                           f"1.3.6.1.5.5.7.3.3, 1.3.6.1.4.1.311.97.1.0 and the profile's own 1.3.6.1.4.1.311.97.* OID), "
+                           f"or pass --allow-unpinned (the rehearsal's first run only; the subject is always required)"]
         if not v:
             lines.append(f"note: the expected {what} is not pinned (--allow-unpinned), only the subject is compared")
-    known = KNOWN_FILES | {x.lower() for x in extra_files}
+    known = KNOWN_FILES
+    extra = {k.lower(): v.lower() for k, v in extra_files.items()}
     n = 0
     seen_allowed = set()
     # (artefact name, member label, file, depth, is the artefact itself?)
@@ -306,14 +355,20 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
             if is_art and kinds[aname] == "installer":
                 errors.append(f"{label} ({h}): an installer that is not a PE")
                 continue
-            if is_art or rel.replace("\\", "/").rsplit(": ", 1)[-1].rsplit("/", 1)[-1].lower() in known:
+            leaf = rel.replace("\\", "/").rsplit(": ", 1)[-1].rsplit("/", 1)[-1].lower()
+            if is_art or leaf in known:
+                continue
+            if leaf in extra:
+                if h != extra[leaf]:
+                    errors.append(f"{label} ({h}): {leaf} is allowed only with SHA-256 {extra[leaf]} (--allow-file)")
                 continue
             errors.append(f"{label} ({h}): not a PE and not a known data file (closed classification; --allow-file)")
             continue
         n += 1
         problems = []
-        if h not in signed:
-            problems.append("not on the signed list")
+        sset = signed[archs[aname]] if isinstance(signed, dict) else signed
+        if h not in sset:
+            problems.append(f"not on the signed list of {archs[aname]}" if isinstance(signed, dict) else "not on the signed list")
         if h not in cache:
             copy = Path(work) / f"pe{n:05d}" / Path(rel.replace("\\", "/")).name
             copy.parent.mkdir(parents=True, exist_ok=True)
@@ -330,8 +385,19 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
                 problems.append(f"signed by {info.get('Subject')!r}, expected {identity.get('subject')!r}")
             if want_issuer and norm_dn(info.get("Issuer")) != want_issuer:
                 problems.append(f"issued by {info.get('Issuer')!r}, expected {identity.get('issuer')!r}")
-            if want_eku and want_eku not in (info.get("Eku") or []):
-                problems.append(f"the certificate's EKUs {info.get('Eku')} lack {want_eku}")
+            got_ekus = set(info.get("Eku") or [])
+            if want_ekus and got_ekus != want_ekus:
+                problems.append(f"the certificate's EKUs differ from the pinned set: missing {sorted(want_ekus - got_ekus)}, "
+                                f"extra {sorted(got_ekus - want_ekus)}")
+            found = set(c.lower() for c in (info.get("Chain") or []) + (info.get("Embedded") or []))
+            hit = sorted(found & refuse_roots)
+            if hit:
+                problems.append(f"its chain or embedded certificates contain the refused (test) root {hit[0]}")
+            if require_selfsigned and not info.get("RootSelfSigned"):
+                problems.append("its built chain does not end in a self-signed root (a partial chain)")
+            for r in sorted(require_roots - found):
+                problems.append(f"the pinned test root {r} is in neither its chain nor its embedded certificates "
+                                f"(the positive control failed)")
         if problems:
             errors += [f"{label} ({h}): {p}" for p in problems]
         else:
@@ -356,6 +422,43 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
 
 def read_signed(path):
     return {h for h, _ in art.read_sums(path)}
+
+
+def read_signed_args(items):
+    """`--signed` values: all `<arch>=<file>` gives {arch: set}; all bare files gives one set (their union)."""
+    labelled = [i.partition("=") for i in items]
+    if all(sep and k in ("x64", "arm64") for k, sep, _ in labelled):
+        out = {k: read_signed(v) for k, _, v in labelled}
+        if len(out) != len(items):
+            raise Fail("--signed names an architecture twice")
+        return out
+    if any(sep and k in ("x64", "arm64") for k, sep, _ in labelled):
+        raise Fail("--signed: either every value is <arch>=<file> or none is")
+    out = set()
+    for i in items:
+        out |= read_signed(i)
+    return out
+
+
+def committed_test_root():
+    env = HERE / "release-identity.env"
+    for line in env.read_text(encoding="utf-8").splitlines():
+        k, _, v = line.partition("=")
+        if k == "REHEARSAL_TEST_ROOT_SHA256" and re.fullmatch(r"[0-9a-fA-F]{64}", v.strip()):
+            return v.strip().lower()
+    raise Fail(f"no REHEARSAL_TEST_ROOT_SHA256 in {env}: the test root can be neither refused nor required")
+
+
+def refused_roots(mode):
+    """The SHA-256 of the roots a chain may not contain in this mode: none in a rehearsal or the CI self-test, the
+    committed test root in any other mode (it fails if that value is missing, so a release can never silently trust
+    the test root)."""
+    return frozenset() if mode in ("rehearsal", "selftest") else frozenset({committed_test_root()})
+
+
+def required_roots(mode):
+    """Rehearsal's positive control: the committed test root must be found on every PE."""
+    return frozenset({committed_test_root()}) if mode == "rehearsal" else frozenset()
 
 
 def report(lines, errors):
@@ -520,13 +623,22 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("dir", nargs="?")
-    ap.add_argument("--signed")
+    ap.add_argument("--signed", action="append", default=[],
+                    help="a signed.sha256: <arch>=<file> (one per architecture; an artefact's PEs must be on its own "
+                         "architecture's list) or a bare <file> (one list for every artefact)")
     ap.add_argument("--identity")
     ap.add_argument("--subject")
     ap.add_argument("--issuer")
-    ap.add_argument("--eku")
+    ap.add_argument("--eku", action="append", default=[],
+                    help="a pinned EKU OID; repeat for the closed set (the leaf's EKUs must equal it exactly)")
+    ap.add_argument("--mode", choices=("rehearsal", "release", "selftest"),
+                    help="rehearsal: the Public Trust Test chain may be trusted; any other mode refuses a chain that "
+                         "contains the committed test root (REHEARSAL_TEST_ROOT_SHA256 of scripts/release-identity.env) and "
+                         "requires a self-signed root; rehearsal also requires that test root on every PE; selftest "
+                         "(the CI self-test's throwaway certificate) does neither")
     ap.add_argument("--allow-nested", action="append", default=[])
-    ap.add_argument("--allow-file", action="append", default=[], help="a base name of a non-PE file that may exist")
+    ap.add_argument("--allow-file", action="append", default=[],
+                    help="<base name>=<sha256>: a non-PE file that may exist, only with that content")
     ap.add_argument("--allow-unpinned", action="store_true",
                     help="the rehearsal's first run only: the issuer and EKU may be unpinned (never the subject)")
     ap.add_argument("--version")
@@ -537,12 +649,24 @@ def main(argv):
         return self_test()
     if not (a.dir and a.signed):
         ap.error("a folder and --signed (or --self-test)")
+    if not a.mode:
+        ap.error("--mode rehearsal|release is required")
     try:
         ident = json.loads(Path(a.identity).read_text(encoding="utf-8")) if a.identity else {}
-        for k in ("subject", "issuer", "eku"):
+        for k in ("subject", "issuer"):
             if getattr(a, k):
                 ident[k] = getattr(a, k)
-        signed = read_signed(a.signed)
+        if a.eku:
+            ident["ekus"] = list(a.eku)
+        signed = read_signed_args(a.signed)
+        extra = {}
+        for item in a.allow_file:
+            name, sep, digest = item.partition("=")
+            if not sep or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+                raise Fail(f"--allow-file {item!r}: expected <base name>=<64 hex SHA-256>; a name alone no longer passes")
+            extra[name] = digest
+        refuse = refused_roots(a.mode)
+        require = required_roots(a.mode)
         exe = find_signtool(a.signtool)
         with tempfile.TemporaryDirectory() as work:
             work = Path(work)
@@ -552,7 +676,8 @@ def main(argv):
             arts = [art.unpack(p, arch, kind, work / "unpacked" / f"{arch}-{kind}-{i}", a.sevenzip)
                     for i, (p, arch, kind) in enumerate(found)]
             return report(*check(arts, signed, ident, lambda p: run_signtool(exe, p), cert_info, work / "verify",
-                                 frozenset(a.allow_nested), a.sevenzip, a.allow_unpinned, frozenset(a.allow_file)))
+                                 frozenset(a.allow_nested), a.sevenzip, a.allow_unpinned, extra, refuse, require,
+                                 a.mode == "release"))
     except (Fail, OSError, zipfile.BadZipFile, json.JSONDecodeError) as e:
         print(f"e7-verify-signatures: {e}", file=sys.stderr)
         return 1
@@ -666,7 +791,7 @@ def self_test():
     ok("dn: commas inside quotes and the order of RDNs", norm_dn('CN=A ,O="Big, Inc" ,C=US') == 'CN=A, O="Big, Inc", C=US'
        and norm_dn("CN=A, O=B") != norm_dn("O=B, CN=A") and split_dn(r"CN=A\, B, O=C") == [r"CN=A\, B", "O=C"])
 
-    ident = {"subject": "CN=LitePack Test", "issuer": "CN=LitePack Test", "eku": "1.3.6.1.5.5.7.3.3"}
+    ident = {"subject": "CN=LitePack Test", "issuer": "CN=LitePack Test", "ekus": ["1.3.6.1.5.5.7.3.3"]}
     good_info = {"Subject": "CN=LitePack Test", "Issuer": "CN=LitePack Test", "Eku": ["1.3.6.1.5.5.7.3.3"]}
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
@@ -719,21 +844,75 @@ def self_test():
         infos[hashes["b.exe"]] = good_info
         lines, errors = run("issuer", full, signed, {**ident, "issuer": "CN=Other CA"})
         ok("check: the wrong issuer fails", sum("issued by" in e for e in errors) == 2)
-        lines, errors = run("eku", full, signed, {**ident, "eku": "1.2.3"})
-        ok("check: a missing EKU fails", sum("lack 1.2.3" in e for e in errors) == 2)
+        lines, errors = run("eku", full, signed, {**ident, "ekus": ["1.2.3"]})
+        ok("check: a wrong EKU fails (one missing, one extra)",
+           sum("missing ['1.2.3']" in e and "extra ['1.3.6.1.5.5.7.3.3']" in e for e in errors) == 2)
+        lines, errors = run("eku-missing", full, signed, {**ident, "ekus": ["1.3.6.1.5.5.7.3.3", "1.3.6.1.4.1.311.97.1.0"]})
+        ok("check: a pinned EKU the leaf lacks fails", sum("missing ['1.3.6.1.4.1.311.97.1.0']" in e for e in errors) == 2)
+        infos[hashes["b.exe"]] = {**good_info, "Eku": ["1.3.6.1.5.5.7.3.3", "1.3.6.1.4.1.311.10.3.13"]}
+        lines, errors = run("eku-extra", full, signed)
+        ok("check: an EKU the pin does not list fails (a closed set)",
+           len(errors) == 1 and "b.exe" in errors[0] and "extra ['1.3.6.1.4.1.311.10.3.13']" in errors[0])
+        infos[hashes["b.exe"]] = good_info
+        lines, errors = run("eku-legacy", full, signed, {"subject": "CN=LitePack Test", "issuer": "CN=LitePack Test", "eku": "1.3.6.1.5.5.7.3.3"})
+        ok("check: the older single `eku` key still pins a one-element set", errors == [])
+        lines, errors = run("unpinned-ekus", full, signed, {**ident, "ekus": []})
+        ok("check: empty EKU pins fail closed with a message that names what to pin",
+           len(errors) == 1 and "eku is not pinned" in errors[0] and "1.3.6.1.4.1.311.97.1.0" in errors[0])
         unpinned = {"subject": "CN=LitePack Test", "issuer": "", "eku": ""}
         lines, errors = run("unpinned", full, signed, unpinned)
         ok("check: an unpinned issuer fails by default", len(errors) == 1 and "issuer is not pinned" in errors[0])
         lines, errors = run("unpinned-eku", full, signed, {**unpinned, "issuer": "CN=LitePack Test"})
         ok("check: an unpinned EKU fails by default", len(errors) == 1 and "eku is not pinned" in errors[0])
+        # One signed list per architecture: a PE on the other architecture's list fails.
+        lines, errors = run("per-arch-ok", full, {"x64": signed, "arm64": set()})
+        ok("check: signed lists per architecture pass when the PEs are on their own", errors == [])
+        lines, errors = run("per-arch-bad", full, {"x64": {hashes["a.exe"]}, "arm64": signed})
+        ok("check: a PE only on the other architecture's list fails",
+           len(errors) == 1 and "b.exe" in errors[0] and "not on the signed list of x64" in errors[0])
+        # The test root: refused by its SHA-256 whatever the store holds.
+        root = "ab" * 32
+        infos[hashes["b.exe"]] = {**good_info, "Chain": ["cd" * 32, root.upper()]}
+        lines, errors = run("test-root", full, signed, refuse_roots=frozenset({root}))
+        ok("check: a chain containing the refused test root fails (case aside)",
+           len(errors) == 1 and "b.exe" in errors[0] and "refused (test) root" in errors[0])
+        lines, errors = run("test-root-allowed", full, signed)
+        ok("check: the same chain passes when nothing is refused (rehearsal)", errors == [])
+        infos[hashes["b.exe"]] = good_info
+        infos[hashes["b.exe"]] = {**good_info, "Chain": ["cd" * 32], "Embedded": [root.upper()]}
+        lines, errors = run("test-root-embedded", full, signed, refuse_roots=frozenset({root}))
+        ok("check: the test root only among the embedded certificates is refused (a partial built chain cannot hide it)",
+           len(errors) == 1 and "b.exe" in errors[0] and "embedded certificates contain the refused" in errors[0])
+        infos[hashes["b.exe"]] = {**good_info, "RootSelfSigned": False}
+        lines, errors = run("partial", full, signed, require_selfsigned=True)
+        ok("check: outside a rehearsal a chain that does not end in a self-signed root fails",
+           len(errors) == 2 and all("partial chain" in e for e in errors))
+        infos[hashes["a.exe"]] = {**good_info, "RootSelfSigned": True, "Chain": [root]}
+        infos[hashes["b.exe"]] = {**good_info, "RootSelfSigned": True, "Embedded": [root.upper()]}
+        lines, errors = run("control-ok", full, signed, require_roots=frozenset({root}), require_selfsigned=True)
+        ok("check: the positive control passes when every PE shows the pinned root (chain or embedded)", errors == [])
+        infos[hashes["b.exe"]] = {**good_info, "RootSelfSigned": True}
+        lines, errors = run("control-missing", full, signed, require_roots=frozenset({root}))
+        ok("check: the positive control fails on a PE that shows no pinned root",
+           len(errors) == 1 and "b.exe" in errors[0] and "positive control failed" in errors[0])
+        infos[hashes["a.exe"]] = good_info
+        infos[hashes["b.exe"]] = good_info
+        ok("required_roots: rehearsal requires the committed root, release and selftest none",
+           len(required_roots("rehearsal")) == 1 and required_roots("release") == frozenset() == required_roots("selftest"))
+        ok("refused_roots: the CI self-test refuses none", refused_roots("selftest") == frozenset())
+        ok("refused_roots: a rehearsal refuses none", refused_roots("rehearsal") == frozenset())
+        ok("refused_roots: any other mode refuses the committed test root", len(refused_roots("release")) == 1)
         lines, errors = run("unpinned-ok", full, signed, unpinned, allow_unpinned=True)
         ok("check: --allow-unpinned passes with two notes", errors == [] and sum(l.startswith("note:") for l in lines) == 2)
         lines, errors = run("nosubject", full, signed, {"subject": "", "issuer": "", "eku": ""}, allow_unpinned=True)
         ok("check: an empty expected subject fails even with --allow-unpinned", len(errors) == 1 and "not set" in errors[0])
         lines, errors = run("unclassified", {**full, "LitePack/data.bin": b"x"}, signed)
         ok("check: a member that is not a PE and not a known data file fails", any("data.bin" in e and "closed classification" in e for e in errors))
-        lines, errors = run("allowfile", {**full, "LitePack/data.bin": b"x"}, signed, extra_files=frozenset({"DATA.BIN"}))
-        ok("check: --allow-file lets a named data file pass", errors == [])
+        xh = hashlib.sha256(b"x").hexdigest()
+        lines, errors = run("allowfile", {**full, "LitePack/data.bin": b"x"}, signed, extra_files={"DATA.BIN": xh})
+        ok("check: --allow-file with its hash lets a named data file pass", errors == [])
+        lines, errors = run("allowfile-other", {**full, "LitePack/data.bin": b"y"}, signed, extra_files={"DATA.BIN": xh})
+        ok("check: a named data file with other content fails", any("allowed only with SHA-256" in e for e in errors))
         p, s = parse_verify("Number of errors: 0\n", 0)
         ok("parse: no signature block fails, and the digest line is always required",
            any("0 signature blocks" in x for x in p) and any("SHA256" in x for x in p))

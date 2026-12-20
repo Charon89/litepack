@@ -4,7 +4,10 @@ installers and the portable and CLI zip of each architecture (names from scripts
     python -I scripts/e7-artefacts.py notices <dir> --version <v> --repo <root> [--sevenzip <7z.exe>]
     python -I scripts/e7-artefacts.py pes <dir> --version <v> --unsigned-x64 <dir> --unsigned-arm64 <dir> \\
         --nsis-parts <file> [--list-name <file>] [--sevenzip <7z.exe>]
-    python -I scripts/e7-artefacts.py nsis-parts <NSIS folder>
+    python -I scripts/e7-artefacts.py nsis-parts <NSIS folder> [--normalized]
+    python -I scripts/e7-artefacts.py compare-signed --unsigned <dir> --signed <dir>
+    python -I scripts/e7-artefacts.py presign-uninstaller --ledger <f> --presign-dir <d> --installer <setup.exe>
+    (`pes --signed`, signing mode: the artefacts hold signed PEs; see classify)
     python -I scripts/e7-artefacts.py --self-test [--sevenzip <7z.exe>]
 
 `notices` and `pes` first require `<dir>` to hold exactly e7-assets.py's expected names for `<v>` and SHA256SUMS,
@@ -301,15 +304,17 @@ def is_pe(path):
         return f.read(4) == b"PE\0\0"
 
 
-def nsis_parts_lines(folder):
-    """The sha256sum lines of every PE under `folder`, by content, sorted by relative path."""
+def nsis_parts_lines(folder, normalized=False):
+    """The sha256sum lines of every PE under `folder`, by content, sorted by relative path (`normalized`: the hash of
+    strip_signature, for comparing with signed copies)."""
     folder = Path(folder)
     if not folder.is_dir():
         raise Fail(f"no folder {folder}")
     lines = []
     for p in sorted(folder.rglob("*"), key=lambda q: q.relative_to(folder).as_posix()):
         if p.is_file() and is_pe(p):
-            lines.append(f"{sha256_bytes(p.read_bytes())}  {p.relative_to(folder).as_posix()}")
+            data = p.read_bytes()
+            lines.append(f"{normalized_sha256(data) if normalized else sha256_bytes(data)}  {p.relative_to(folder).as_posix()}")
     if not lines:
         raise Fail(f"no PE under {folder}")
     return lines
@@ -332,6 +337,49 @@ def u16(data, off):
 
 def u32(data, off):
     return int.from_bytes(data[off : off + 4], "little")
+
+
+def pe_fields(data):
+    """(CheckSum offset, offset of the security data directory entry (RVA field = file offset of the certificate
+    table, then its size)) of the PE image at the start of `data`."""
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise Fail("no MZ header")
+    pe = u32(data, 0x3C)
+    if pe + 24 > len(data) or data[pe : pe + 4] != b"PE\0\0":
+        raise Fail(f"no PE signature at {pe:#x}")
+    opt = pe + 24
+    magic = u16(data, opt)
+    # By the optional header's magic; a header of zeros (the self-tests' fake PEs) by its size (224: PE32, 240: PE32+).
+    dirs = {0x10B: opt + 96, 0x20B: opt + 112}.get(magic) or {224: opt + 96, 240: opt + 112}.get(u16(data, pe + 20))
+    if dirs is None:
+        raise Fail(f"an optional header magic of {magic:#x} and size {u16(data, pe + 20)}")
+    sec = dirs + 4 * 8
+    if sec + 8 > len(data):
+        raise Fail("the security directory entry runs past the data")
+    return opt + 64, sec
+
+
+def strip_signature(data):
+    """`data` without its Authenticode signature: the certificate table cut off (it must end the file), the CheckSum
+    field and the security directory entry zeroed, and the length padded with zeros to a multiple of 8 (signtool pads
+    the file before it appends the table). An unsigned file gets the same treatment, so a signed copy and its unsigned
+    original are equal exactly when the signature is their only difference."""
+    checksum, sec = pe_fields(data)
+    off, size = u32(data, sec), u32(data, sec + 4)
+    b = bytearray(data)
+    if off or size:
+        if off + size != len(data):
+            raise Fail(f"the certificate table [{off:#x}, {off + size:#x}) does not end the file ({len(data):#x} bytes)")
+        del b[off:]
+    b[checksum : checksum + 4] = bytes(4)
+    b[sec : sec + 8] = bytes(8)
+    b += bytes(-len(b) % 8)
+    return bytes(b)
+
+
+def normalized_sha256(data):
+    """SHA-256 of strip_signature(data): the Authenticode-independent identity of a PE."""
+    return sha256_bytes(strip_signature(data))
 
 
 def pe_layout(data):
@@ -368,6 +416,7 @@ class Stub:
         self.s, self.bytes, self.flags = s, data[:s], u32(data, s)
         try:
             self.checksum, self.sections = pe_layout(self.bytes)
+            self.secdir = pe_fields(self.bytes)[1]
         except Fail as e:
             raise Fail(f"its stub [0, {s:#x}) is not a PE: {e}")
 
@@ -375,6 +424,8 @@ class Stub:
         """The part of the stub holding offset `off`."""
         if self.checksum <= off < self.checksum + 4:
             return "CheckSum"
+        if self.secdir <= off < self.secdir + 8:
+            return "SecurityDir"
         for name, _, _, size, ptr in self.sections:
             if ptr <= off < ptr + size:
                 return name
@@ -398,6 +449,8 @@ def differing_ranges(a, b):
 
 # The parts of the stub where the uninstaller may differ from its installer (R391).
 ALLOWED_DIFF = (".rsrc", "CheckSum")
+# In signing mode the installer the uninstaller is compared with is signed: its security directory entry differs too.
+ALLOWED_DIFF_SIGNED = ALLOWED_DIFF + ("SecurityDir",)
 
 
 def by_part(ranges, stub):
@@ -414,7 +467,7 @@ def by_part(ranges, stub):
     return list(parts.items())
 
 
-def uninstaller_check(data, stub):
+def uninstaller_check(data, stub, signed=False):
     """(notes, problems) of an uninstaller's bytes against its installer's Stub: its own first header at the same S
     with NSIS's FH_FLAGS_UNINSTALL set (clear in the installer's), the same section table, and [0, S) equal to the
     installer's apart from .rsrc and the CheckSum field."""
@@ -449,7 +502,7 @@ def uninstaller_check(data, stub):
         notes.append(f"differs from the installer's stub in {part}: {len(runs)} range{'s' if len(runs) != 1 else ''}, "
                      f"{n} byte{'s' if n != 1 else ''}, first [{runs[0][0]:#x}, {runs[0][1]:#x}), "
                      f"last [{runs[-1][0]:#x}, {runs[-1][1]:#x})")
-        if part not in ALLOWED_DIFF:
+        if part not in (ALLOWED_DIFF_SIGNED if signed else ALLOWED_DIFF):
             outside.append(part)
             notes += [f"differs from the installer's stub at [{b:#x}, {e:#x}) in {part}" for b, e in runs]
     notes.append(f"[0, {s:#x}) equal to the installer's stub apart from .rsrc and CheckSum: "
@@ -459,9 +512,12 @@ def uninstaller_check(data, stub):
     return notes, problems
 
 
-def classify(rel, path, arch, kind, unsigned, nsis_parts=None, stub=None):
+def classify(rel, path, arch, kind, unsigned, nsis_parts=None, stub=None, signed=False):
     """(class, machine, sha256, problems, notes) of the PE at `path`, listed as `rel` in an artefact of `arch` and
-    `kind`; `nsis_parts` from read_nsis_parts and `stub` the installer's Stub for an installer."""
+    `kind`; `nsis_parts` from read_nsis_parts and `stub` the installer's Stub for an installer. `signed`: the
+    artefact holds signed copies: `unsigned` is then the shipped.sha256 of the signed PEs (compared byte for byte), the
+    NSIS plugins are compared with `nsis_parts` by their signature-free hash (nsis-parts --normalized), and the
+    uninstaller may differ from the installer's stub in the security directory entry as well."""
     data = Path(path).read_bytes()
     h = sha256_bytes(data)
     m = pesec.machine(path)
@@ -487,8 +543,9 @@ def classify(rel, path, arch, kind, unsigned, nsis_parts=None, stub=None):
             cls = "nsis-plugin"
             if m != X86:
                 problems.append(f"machine {m:#06x}, not {X86:#06x}")
-            if h not in nsis_parts[base(inner)]:
-                problems.append(f"not byte-equal to any {inner} of the NSIS installation")
+            if (normalized_sha256(data) if signed else h) not in nsis_parts[base(inner)]:
+                problems.append(f"not byte-equal to any {inner} of the NSIS installation"
+                                + (" apart from its signature" if signed else ""))
     elif kind == "installer" and rel.lower() in UNINSTALLER:
         cls = "nsis-uninstaller"
         if m != X86:
@@ -496,7 +553,7 @@ def classify(rel, path, arch, kind, unsigned, nsis_parts=None, stub=None):
         if stub is None:
             problems.append("the installer has no usable NSIS stub to compare with")
         else:
-            notes, more = uninstaller_check(data, stub)
+            notes, more = uninstaller_check(data, stub, signed)
             problems += more
     else:
         cls = "unclassified"
@@ -504,8 +561,8 @@ def classify(rel, path, arch, kind, unsigned, nsis_parts=None, stub=None):
     return cls, m, h, problems, notes
 
 
-def pes(artefacts, unsigned, nsis_parts=None):
-    """(lines, errors) of the PE classification over unpacked artefacts."""
+def pes(artefacts, unsigned, nsis_parts=None, signed=False):
+    """(lines, errors) of the PE classification over unpacked artefacts (`signed`: see classify)."""
     lines, errors, total = [], [], Counter()
     for a in artefacts:
         if a.listing:
@@ -525,7 +582,7 @@ def pes(artefacts, unsigned, nsis_parts=None):
             if not is_pe(f):
                 continue
             try:
-                cls, m, h, problems, notes = classify(rel, f, a.arch, a.kind, unsigned, nsis_parts, stub)
+                cls, m, h, problems, notes = classify(rel, f, a.arch, a.kind, unsigned, nsis_parts, stub, signed)
             except SystemExit as e:
                 errors.append(f"{a.name}: {rel}: an unreadable PE: {e}")
                 continue
@@ -561,6 +618,82 @@ def report(lines, errors, what):
     return 0
 
 
+def presign_uninstaller(ledger, presign_dir, installer, sevenzip=None):
+    """(lines, errors): the uninstaller the signer kept before it signed (its ledger line `uninstaller`, the file
+    `<presign_dir>/<pre sha256>.uninstaller`) is an NSIS uninstaller of the signed installer's own stub
+    (uninstaller_check, the security directory entry allowed beside the CheckSum and .rsrc), and the uninstaller inside
+    the installer (7-Zip's `uninstall.exe`) is that file plus the signature and nothing else."""
+    lines, errors = [], []
+    rows = [l.split("\t") for l in Path(ledger).read_text(encoding="utf-8").splitlines() if l.startswith("uninstaller\t")]
+    if len(rows) != 1 or len(rows[0]) != 4:
+        return lines, [f"{ledger}: {len(rows)} uninstaller lines, expected exactly one"]
+    _, pre, post, _path = rows[0]
+    kept = Path(presign_dir) / f"{pre}.uninstaller"
+    if not kept.is_file():
+        return lines, [f"no pre-sign uninstaller {kept.name} in {presign_dir}"]
+    pre_bytes = kept.read_bytes()
+    if sha256_bytes(pre_bytes) != pre:
+        return lines, [f"{kept.name} does not have the SHA-256 in its name"]
+    stub = Stub(Path(installer).read_bytes())
+    notes, problems = uninstaller_check(pre_bytes, stub, True)
+    lines += [f"pre-sign uninstaller {pre}: {n}" for n in notes]
+    errors += [f"pre-sign uninstaller {pre}: {p}" for p in problems]
+    sz = find_sevenzip(sevenzip)
+    with tempfile.TemporaryDirectory() as work:
+        run_7z(sz, ["x", "-y", "-aou", f"-o{work}", str(installer)])
+        found = [p for p in Path(work).rglob("*") if p.is_file() and p.name.lower() == "uninstall.exe"
+                 and p.parent == Path(work)]
+        if len(found) != 1:
+            return lines, errors + [f"{len(found)} uninstall.exe at the installer's root, expected one"]
+        inner = found[0].read_bytes()
+    if sha256_bytes(inner) != post:
+        errors.append(f"the installer's uninstall.exe is {sha256_bytes(inner)}, the ledger's signed hash is {post}")
+    irows = [l.split("\t") for l in Path(ledger).read_text(encoding="utf-8").splitlines() if l.startswith("installer\t")]
+    if len(irows) != 1 or len(irows[0]) != 4:
+        errors.append(f"{ledger}: {len(irows)} installer lines, expected exactly one")
+    else:
+        ikept = Path(presign_dir) / f"{irows[0][1]}.installer"
+        if not ikept.is_file():
+            errors.append(f"no pre-sign installer {ikept.name} in {presign_dir}")
+        elif sha256_bytes(ikept.read_bytes()) != irows[0][1]:
+            errors.append(f"{ikept.name} does not have the SHA-256 in its name")
+        elif normalized_sha256(ikept.read_bytes()) != normalized_sha256(Path(installer).read_bytes()):
+            errors.append("the installer differs from its pre-sign copy by more than the signature")
+        else:
+            lines.append("the installer equals its pre-sign copy apart from its signature")
+    if normalized_sha256(inner) != normalized_sha256(pre_bytes):
+        errors.append("the installer's uninstall.exe differs from the pre-sign copy by more than the signature")
+    else:
+        lines.append(f"the installer's uninstall.exe equals the pre-sign copy apart from its signature "
+                     f"(signature-free SHA-256 {normalized_sha256(pre_bytes)})")
+    return lines, errors
+
+
+def compare_signed(unsigned_dir, signed_dir, list_name="unsigned.sha256"):
+    """(lines, errors): every file named on `unsigned_dir/list_name` (the build job's list, checked against its job
+    output by the caller) exists in `signed_dir` and equals the unsigned original apart from its signature
+    (normalized_sha256). An empty list or a missing file fails."""
+    lines, errors = [], []
+    names = sorted(n for _, n in read_sums(Path(unsigned_dir) / list_name))
+    if not names:
+        return lines, [f"{Path(unsigned_dir) / list_name}: no file named"]
+    for n in names:
+        u, s = Path(unsigned_dir) / n, Path(signed_dir) / n
+        if not s.is_file():
+            errors.append(f"{s}: missing")
+            continue
+        try:
+            nu, ns = normalized_sha256(u.read_bytes()), normalized_sha256(s.read_bytes())
+        except Fail as e:
+            errors.append(f"{n}: {e}")
+            continue
+        if nu != ns:
+            errors.append(f"{n}: the signed copy differs from the build's by more than its signature ({ns} against {nu})")
+        else:
+            lines.append(f"{n}: the signed copy equals the build's apart from its signature (signature-free SHA-256 {nu})")
+    return lines, errors
+
+
 def unpack_all(folder, version, work, sevenzip):
     return [unpack(p, arch, kind, Path(work) / f"{arch}-{kind}", sevenzip)
             for p, arch, kind in find_artefacts(folder, version)]
@@ -583,9 +716,22 @@ def main(argv):
     p.add_argument("--unsigned-arm64", required=True)
     p.add_argument("--nsis-parts", required=True)
     p.add_argument("--list-name", default="unsigned.sha256")
+    p.add_argument("--signed", action="store_true",
+                   help="signing mode: the artefacts hold signed PEs (--list-name shipped.sha256, --nsis-parts from "
+                        "`nsis-parts --normalized`)")
     p.add_argument("--sevenzip", dest="sevenzip_sub")
     q = sub.add_parser("nsis-parts")
     q.add_argument("dir")
+    q.add_argument("--normalized", action="store_true", help="hash each PE without its signature and checksum")
+    c = sub.add_parser("compare-signed")
+    c.add_argument("--unsigned", required=True)
+    c.add_argument("--signed", required=True)
+    c.add_argument("--list-name", default="unsigned.sha256")
+    u = sub.add_parser("presign-uninstaller")
+    u.add_argument("--ledger", required=True)
+    u.add_argument("--presign-dir", required=True)
+    u.add_argument("--installer", required=True)
+    u.add_argument("--sevenzip", dest="sevenzip_sub")
     a = ap.parse_args(argv)
     sz = getattr(a, "sevenzip_sub", None) or a.sevenzip
     if a.self_test:
@@ -594,15 +740,19 @@ def main(argv):
         ap.error("a command (notices, pes or nsis-parts) or --self-test")
     try:
         if a.cmd == "nsis-parts":
-            print("\n".join(nsis_parts_lines(a.dir)))
+            print("\n".join(nsis_parts_lines(a.dir, a.normalized)))
             return 0
+        if a.cmd == "compare-signed":
+            return report(*compare_signed(a.unsigned, a.signed, a.list_name), "compare-signed")
+        if a.cmd == "presign-uninstaller":
+            return report(*presign_uninstaller(a.ledger, a.presign_dir, a.installer, sz), "presign-uninstaller")
         with tempfile.TemporaryDirectory() as work:
             if a.cmd == "notices":
                 return report(*notices(unpack_all(a.dir, a.version, work, sz), a.repo), "notices")
             unsigned = {"x64": read_unsigned(a.unsigned_x64, a.list_name),
                         "arm64": read_unsigned(a.unsigned_arm64, a.list_name)}
             parts = read_nsis_parts(a.nsis_parts)
-            return report(*pes(unpack_all(a.dir, a.version, work, sz), unsigned, parts), "pes")
+            return report(*pes(unpack_all(a.dir, a.version, work, sz), unsigned, parts, a.signed), "pes")
     except (Fail, OSError) as e:
         print(f"e7-artefacts: {e}", file=sys.stderr)
         return 1
@@ -1000,6 +1150,66 @@ def self_test(sevenzip=None):
             twice = unpack(folder / cli, "x64", "cli", d / "work" / "7z2", sz, through_7z=True)
             ok("7-Zip: a member twice fails the notices", any("LICENSE-MIT 2 times" in e for e in
                                                                notices([twice], repo)[1]))
+
+        # Signing mode (E7-3 part 2b-1): strip_signature, the signed classes, the pre-sign uninstaller.
+        def sign(data):
+            """`data` as signtool leaves it: padded to 8, CheckSum and security directory entry set, a table appended."""
+            cs, sec = pe_fields(data)
+            b = bytearray(data) + bytes(-len(data) % 8)
+            table = b"\x30\x82" + bytes(70)
+            b[cs : cs + 4] = (0x1234).to_bytes(4, "little")
+            b[sec : sec + 4] = len(b).to_bytes(4, "little")
+            b[sec + 4 : sec + 8] = len(table).to_bytes(4, "little")
+            return bytes(b) + table
+
+        odd = pesec.fake_pe([".text", ".rdata", DEP], arch=0x8664) + b"odd length x"
+        sg = sign(odd)
+        ok("strip_signature: a signed file equals its unsigned original apart from the signature",
+           strip_signature(sg) == strip_signature(odd) and normalized_sha256(sg) == normalized_sha256(odd) and sg != odd)
+        ok("strip_signature: one changed byte is a difference",
+           normalized_sha256(sign(odd[:-1] + b"y")) != normalized_sha256(odd))
+        try:
+            strip_signature(sg + b"tail")
+            ok("strip_signature: data after the certificate table fails", False)
+        except Fail:
+            ok("strip_signature: data after the certificate table fails", True)
+        pl = d / "partsdir"
+        pl.mkdir()
+        (pl / "System.dll").write_bytes(odd)
+        ok("nsis-parts --normalized: the hash is the signature-free one",
+           nsis_parts_lines(pl, True)[0].startswith(normalized_sha256(odd)) and nsis_parts_lines(pl)[0].startswith(sha256_bytes(odd)))
+        stub_pe = pesec.fake_pe([".text"], opt_size=224, arch=X86)
+        stub_pe = stub_pe + bytes(0x200 - len(stub_pe))
+        installer = stub_pe + (0).to_bytes(4, "little") + NSIS_MAGIC + bytes(64)
+        uninst = stub_pe + FH_FLAGS_UNINSTALL.to_bytes(4, "little") + NSIS_MAGIC + bytes(64)
+        signed_installer = sign(installer)
+        s_stub = Stub(signed_installer)
+        ok("uninstaller_check signed: the pre-sign uninstaller differs from a signed installer's stub only in CheckSum and SecurityDir",
+           uninstaller_check(uninst, s_stub, True)[1] == [])
+        ok("uninstaller_check unsigned mode: a signed installer's stub does not match",
+           any("SecurityDir" in x for x in uninstaller_check(uninst, s_stub, False)[1]))
+        bad = bytearray(uninst)
+        bad[0x80 + 8] ^= 1  # the COFF TimeDateStamp: a header byte that is neither CheckSum nor the security entry
+        ok("uninstaller_check signed: a difference elsewhere in the headers still fails",
+           any("headers" in x for x in uninstaller_check(bytes(bad), s_stub, True)[1]))
+        ok("a signed shipped PE passes the shipped class against shipped.sha256 (signed bytes, .dep-v0 kept)",
+           classify("LitePack/lpk.exe", d / "partsdir" / "System.dll", "x64", "cli",
+                    {"x64": {"lpk.exe": sha256_bytes(odd)}, "arm64": {}}, signed=True)[3] == [])
+
+        # compare_signed: the signed shipped PEs are the build's, apart from the signature.
+        cu, cs = d / "cmp-unsigned", d / "cmp-signed"
+        cu.mkdir()
+        cs.mkdir()
+        (cu / "lpk.exe").write_bytes(odd)
+        (cs / "lpk.exe").write_bytes(sg)
+        (cu / "unsigned.sha256").write_text(f"{sha256_bytes(odd)} *lpk.exe\n", encoding="ascii", newline="\n")
+        ok("compare_signed: a signed copy of the build's file passes", compare_signed(cu, cs)[1] == [])
+        (cs / "lpk.exe").write_bytes(sign(odd[:-1] + b"y"))
+        ok("compare_signed: another PE, signed, fails", any("more than its signature" in e for e in compare_signed(cu, cs)[1]))
+        (cs / "lpk.exe").unlink()
+        ok("compare_signed: a missing file fails", any("missing" in e for e in compare_signed(cu, cs)[1]))
+        (cu / "unsigned.sha256").write_text("", encoding="ascii")
+        ok("compare_signed: an empty list fails", compare_signed(cu, cs)[1] != [])
 
     if failures:
         print(f"e7-artefacts: self-test FAILED: {', '.join(failures)}")
