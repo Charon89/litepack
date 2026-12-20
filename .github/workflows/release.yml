@@ -27,7 +27,7 @@ on:
       - crates/lpk-gui/tauri*.conf.json
       - rust-toolchain.toml
   push:
-    branches: [main]
+    branches: [main, task/e7-3c]
     paths:
       - .github/workflows/release.yml
       - scripts/repro-build.sh
