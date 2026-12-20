@@ -126,6 +126,8 @@ button.primary:hover:not(:disabled) {
 /* The command bar. */
 .actions {
   display: flex;
+  /* Wraps rather than pushing the last buttons (help, gear) out of the window. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 6px 10px;
