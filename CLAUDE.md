@@ -51,6 +51,10 @@ No neural tier in the product (research track only). Full rationale: `docs/LiteP
 - Return summaries, not file dumps, from subagents. Keep the main session's context small.
 - Ask before: adding a dependency with a non-allow-listed licence, changing the corpus spec,
   changing a gate threshold, or touching anything under `docs/LitePack-Method-v2.md`.
+- GitHub Actions minutes are limited (owner, 2026-12-20): run CI only when necessary. Every push to `main` starts
+  ci.yml, release-checks.yml and docs.yml, so docs-only commits to `main` are batched and carry `[skip ci]`; never
+  dispatch a workflow a push already started; after a failure push one batched fix or `gh run rerun <id> --failed`;
+  dispatch the signing rehearsal only when the signing path changed. A schedule change (the nightly fuzz) is the owner's.
 
 ## Working across machines (D-13)
 - GitHub (`origin`) is the only shared state. Start a session with `git pull --ff-only`; push `main` when a
