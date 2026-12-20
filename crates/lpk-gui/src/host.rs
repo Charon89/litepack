@@ -273,7 +273,8 @@ async fn install_pending(handle: &AppHandle) -> Result<bool, GuiError> {
             Ok(installed) => Ok(installed),
             Err(e @ updates::FlowError::Install(_)) => {
                 // The quit path ran (operations cancelled, perhaps the sessions closed): exit.
-                let text = strings::get("update.failed").replace("{error}", &e.to_string());
+                let text =
+                    strings::get("update.installer.failed").replace("{error}", &e.to_string());
                 if host.handing_off.load(Ordering::SeqCst)
                     && handle.get_webview_window(MAIN_WINDOW).is_none()
                 {
