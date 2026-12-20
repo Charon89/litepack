@@ -75,13 +75,12 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          case "$REF" in
+            refs/tags/*) echo "no mode for a tag ref until part 2b-2 ($REF)"; exit 1 ;;
+          esac
           case "$EVENT" in
             push|pull_request) mode=unsigned ;;
-            workflow_dispatch)
-              case "$REF" in
-                refs/tags/*) echo "a tag never resolves to rehearsal ($REF)"; exit 1 ;;
-              esac
-              mode=rehearsal ;;
+            workflow_dispatch) mode=rehearsal ;;
             *) echo "no mode for the event $EVENT"; exit 1 ;;
           esac
           echo "mode: $mode (event $EVENT)"

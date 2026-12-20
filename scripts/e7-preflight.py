@@ -51,9 +51,32 @@ MODE_ENV = "MODE: ${{ needs.preflight.outputs.mode }}"
 IDENTITY_LINE = re.compile(r"^rehearsal\) identity=scripts/signing-identity-rehearsal\.json ;;$")
 SIGNING_SECRETS = {"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "ARTIFACT_SIGNING_ENDPOINT",
                    "ARTIFACT_SIGNING_ACCOUNT", "ARTIFACT_SIGNING_PROFILE"}
+# The whole mode step (E7-3 part 2b-1, fix 1): its text is committed here, so no edit of its body passes.
+MODE_STEP = [
+    "- name: The mode (unsigned | rehearsal)",
+    "id: mode",
+    "env:",
+    "EVENT: ${{ github.event_name }}",
+    "REF: ${{ github.ref }}",
+    "run: |",
+    "set -euo pipefail",
+    'case "$REF" in',
+    'refs/tags/*) echo "no mode for a tag ref until part 2b-2 ($REF)"; exit 1 ;;',
+    "esac",
+    'case "$EVENT" in',
+    "push|pull_request) mode=unsigned ;;",
+    "workflow_dispatch) mode=rehearsal ;;",
+    '*) echo "no mode for the event $EVENT"; exit 1 ;;',
+    "esac",
+    'echo "mode: $mode (event $EVENT)"',
+    'echo "mode=$mode" >> "$GITHUB_OUTPUT"',
+]
+# Anything that trusts the test root belongs to the rehearsal mode, wherever it appears.
+TEST_ROOT_WORDS = re.compile(r"e7-test-root\.py|Import-Certificate|LocalMachine[\\/]Root|test-root\.cer|certutil", re.I)
+MODE_ASSIGN = re.compile(r"(^|[\s;(&|])(mode|MODE)=")
 FORBIDDEN = [
     (re.compile(r"(^|[^A-Za-z0-9_-])environment\s*:"), "an `environment:` key"),
-    (re.compile(r"secrets\."), "`secrets.`"),
+    (re.compile(r"\bsecrets\b"), "`secrets`"),
     (re.compile(r"id-token"), "`id-token`"),
 ]
 
@@ -150,12 +173,12 @@ def check_workflow(path):
         for pattern, what in FORBIDDEN:
             if not pattern.search(line):
                 continue
-            if line.lstrip().startswith("#"):
+            if line.lstrip().startswith("#") and "${{" not in line:
                 continue
             if in_signing and what.startswith("an `environment:`") and line.strip() == SIGNING_ENVIRONMENT:
                 continue
-            if in_signing and what.startswith("`secrets.`") and all(
-                    x in SIGNING_SECRETS for x in re.findall(r"secrets\.([A-Za-z0-9_]+)", line)):
+            if in_signing and what.startswith("`secrets`") and not line.lstrip().startswith("#") and all(
+                    x in SIGNING_SECRETS for x in re.findall(r"\bsecrets\b(?:\.([A-Za-z0-9_]+))?", line)):
                 continue
             if in_signing and what.startswith("`id-token`") and line.strip() == "id-token: write":
                 continue
@@ -211,6 +234,20 @@ def release_rules(path, lines, jobs):
         errors.append(f"{path}: no `{MODE_JOB}` job")
     # The mode output and its step, in the preflight job.
     pre = [stripped[n] for n, _ in code if jobs[n - 1] == MODE_JOB]
+    mode_steps = [st for st in steps_of(lines, jobs) if st[0] == MODE_JOB
+                  and any(l.strip() == "id: mode" for _, l in st[2])]
+    if len(mode_steps) != 1:
+        errors.append(f"{path}: {len(mode_steps)} steps with `id: mode` in the {MODE_JOB} job, expected one")
+    else:
+        body = [l.strip() for _, l in mode_steps[0][2] if l.strip() and not l.lstrip().startswith("#")]
+        if body != MODE_STEP:
+            first = next((f"{a!r} against {b!r}" for a, b in zip(body, MODE_STEP) if a != b),
+                         f"{len(body)} lines against {len(MODE_STEP)}")
+            errors.append(f"{path}:{mode_steps[0][1]}: the mode step is not the committed text (first difference: {first})")
+    mode_lines = {n for st in mode_steps for n, _ in st[2]}
+    for n, l in code:
+        if n not in mode_lines and MODE_ASSIGN.search(l):
+            errors.append(f"{path}:{n}: an assignment to mode/MODE outside the mode step: {l.strip()}")
     if MODE_OUTPUT not in pre:
         errors.append(f"{path}: the {MODE_JOB} job lacks the output line `{MODE_OUTPUT}`")
     if not any(re.match(r"^(- )?id: mode$", x) for x in pre):
@@ -231,8 +268,9 @@ def release_rules(path, lines, jobs):
     for job, first, body in steps_of(lines, jobs):
         text = [(n, l.strip()) for n, l in body if not l.lstrip().startswith("#")]
         flat = [t for _, t in text]
-        if any("e7-test-root.py" in t for t in flat) and REHEARSAL_IF not in flat:
-            errors.append(f"{path}:{first}: a step that uses e7-test-root.py lacks `{REHEARSAL_IF}`")
+        word = next((TEST_ROOT_WORDS.search(t).group(0) for t in flat if TEST_ROOT_WORDS.search(t)), None)
+        if word and REHEARSAL_IF not in flat:
+            errors.append(f"{path}:{first}: a step that uses `{word}` (the test root) lacks `{REHEARSAL_IF}`")
         for n, t in text:
             if "signing-identity-rehearsal.json" in t:
                 if not IDENTITY_LINE.match(t):
@@ -301,11 +339,7 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
     steps:
       - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v6.0.1
-      - name: The mode
-        id: mode
-        env:
-          EVENT: ${{ github.event_name }}
-        run: echo "mode=rehearsal" >> "$GITHUB_OUTPUT"
+@@MODE@@
   sign:
     runs-on: ubuntu-24.04
     needs: [preflight]
@@ -336,6 +370,25 @@ jobs:
           python -I scripts/e7-verify-signatures.py d --identity "$identity" --mode "$MODE"
           echo verified
 """
+
+
+def mode_yaml():
+    """MODE_STEP as the workflow indents it (the step at six spaces)."""
+    out = []
+    for l in MODE_STEP:
+        if l.startswith("- name"):
+            ind = 6
+        elif l in ("id: mode", "env:", "run: |"):
+            ind = 8
+        elif l.startswith(("refs/tags", "push|", "workflow_dispatch)", "*)")):
+            ind = 12
+        else:
+            ind = 10
+        out.append(" " * ind + l)
+    return "\n".join(out)
+
+
+RELEASE = RELEASE.replace("@@MODE@@", mode_yaml())
 
 
 def self_test():
@@ -410,8 +463,8 @@ def self_test():
                              "environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}"), "environment"),
             ("the sign job's environment for a release", RELEASE.replace("&& 'rehearsal' || ''", "&& 'rehearsal' || 'release'"), "environment"),
             ("the event tested in another job", RELEASE.replace("echo verified", "echo ${{ github.event_name }}"), "keyed once"),
-            ("the test root without the rehearsal condition", RELEASE.replace("        if: needs.preflight.outputs.mode == 'rehearsal'\n", ""), "e7-test-root.py lacks"),
-            ("the test root under SIGN", RELEASE.replace("if: needs.preflight.outputs.mode == 'rehearsal'", "if: env.SIGN == '1'"), "e7-test-root.py lacks"),
+            ("the test root without the rehearsal condition", RELEASE.replace("        if: needs.preflight.outputs.mode == 'rehearsal'\n", ""), "e7-test-root.py` (the test root) lacks"),
+            ("the test root under SIGN", RELEASE.replace("if: needs.preflight.outputs.mode == 'rehearsal'", "if: env.SIGN == '1'"), "e7-test-root.py` (the test root) lacks"),
             ("the rehearsal identity chosen without the mode",
              RELEASE.replace("rehearsal) identity=scripts/signing-identity-rehearsal.json ;;", "identity=scripts/signing-identity-rehearsal.json"), "outside a"),
             ("the identity case without MODE", RELEASE.replace('case "$MODE" in', 'case "$X" in'), "chosen in a step without"),
@@ -424,6 +477,30 @@ def self_test():
         ]:
             errs = rel(text)
             check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
+
+        mode_run = "        run: |\n          set -euo pipefail\n"
+        for name, text, expect in [
+            ("the tag refusal deleted from the mode step",
+             RELEASE.replace('          case "$REF" in\n            refs/tags/*) echo "no mode for a tag ref until part 2b-2 ($REF)"; exit 1 ;;\n          esac\n', ""),
+             "not the committed text"),
+            ("a push resolving to rehearsal", RELEASE.replace("push|pull_request) mode=unsigned", "push|pull_request) mode=rehearsal"), "not the committed text"),
+            ("MODE set before the case in the mode step", RELEASE.replace(mode_run, mode_run + "          mode=rehearsal\n"), "not the committed text"),
+            ("MODE set in another step", RELEASE.replace("echo verified", "MODE=rehearsal"), "assignment to mode/MODE"),
+            ("Import-Certificate in its own step under SIGN",
+             RELEASE.replace("      - name: Verify\n", "      - name: Import\n        if: env.SIGN == '1'\n        run: pwsh -Command Import-Certificate -FilePath x.cer\n      - name: Verify\n"),
+             "Import-Certificate"),
+            ("the root store path in a step without the rehearsal condition",
+             RELEASE.replace("      - name: Verify\n", "      - name: Root\n        run: echo Cert:\\LocalMachine\\Root\n      - name: Verify\n"), "LocalMachine"),
+            ("test-root.cer in a step without the rehearsal condition",
+             RELEASE.replace("      - name: Verify\n", "      - name: Cer\n        run: cat test-root.cer\n      - name: Verify\n"), "test-root.cer"),
+            ("secrets with an index", RELEASE.replace("echo verified", "echo ${{ secrets['AZURE_CLIENT_ID'] }}"), "secrets"),
+            ("toJSON(secrets)", RELEASE.replace("echo verified", "echo ${{ toJSON(secrets) }}"), "secrets"),
+            ("a secret in a commented line of a run block", RELEASE.replace("echo verified", "# ${{ secrets.AZURE_CLIENT_ID }}"), "secrets"),
+            ("toJSON(secrets) in the sign job", RELEASE.replace("X: ${{ secrets.AZURE_CLIENT_ID }}", "X: ${{ toJSON(secrets) }}"), "secrets"),
+        ]:
+            errs = rel(text)
+            check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
+        check("a commented secret without an expression passes", rel(RELEASE.replace("echo verified", "# secrets.X is a comment\n          echo verified")) == [])
 
         def repo(version="0.0.1", workers="0.0.1", tauri="0.0.1", shell="0.0.1", key="PLACE"):
             r = t / f"repo-{len(list(t.iterdir()))}"
