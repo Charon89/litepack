@@ -64,6 +64,10 @@ fn test_check_repair_and_their_cancellation() {
     let copy2 = dir.path().join("copy2.lpk");
     assert_eq!(s.repair(&copy2, &m).unwrap_err().class, Class::Cancelled);
     assert!(!copy2.exists(), "a cancelled repair removes its copy");
+    // A refused target (it exists) is neither touched nor removed.
+    let before = std::fs::read(&copy).unwrap();
+    assert!(s.repair(&copy, &Monitor::default()).is_err());
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
 }
 
 #[test]
@@ -511,4 +515,99 @@ fn a_forced_export_replaces_the_content_and_leaves_no_partial() {
     .unwrap();
     assert!(fresh.is_file());
     assert_eq!(partials(&outdir), Vec::<String>::new());
+}
+
+/// A monitor whose observer panics (once) at the first event after `exists` is true: a panic
+/// part-way through a run, after the run created its output.
+fn panic_once_when(exists: impl Fn() -> bool + Send + Sync + 'static) -> Monitor {
+    let fired = std::sync::atomic::AtomicBool::new(false);
+    Monitor::new(
+        Arc::new(move |_: &lpk_api::Event| {
+            if exists() && !fired.swap(true, Ordering::SeqCst) {
+                panic!("test hook: the observer panics mid-run");
+            }
+        }),
+        CancelToken::new(),
+    )
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_panic_mid_export_removes_the_new_file_then_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = archive(dir.path(), 0);
+    let out = dir.path().join("o.zip");
+    let s = Session::open(&a, &Default::default()).unwrap();
+    let o = lpk_api::ExportOptions {
+        force: false,
+        ..force_options()
+    };
+    let m = panic_once_when({
+        let out = out.clone();
+        move || out.exists()
+    });
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.export(&Selection::All, &out, &o, &m)
+    }));
+    let payload = r.expect_err("the panic did not go on");
+    assert_eq!(
+        panic_text(&*payload),
+        "test hook: the observer panics mid-run"
+    );
+    assert!(
+        !out.exists(),
+        "a partial export of {} bytes was left",
+        std::fs::metadata(&out).map_or(0, |m| m.len())
+    );
+}
+
+#[test]
+fn a_panic_mid_forced_export_keeps_the_old_file_and_leaves_no_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = archive(dir.path(), 0);
+    let outdir = dir.path().join("out");
+    std::fs::create_dir(&outdir).unwrap();
+    let out = outdir.join("o.zip");
+    std::fs::write(&out, b"the old file").unwrap();
+    let s = Session::open(&a, &Default::default()).unwrap();
+    let m = panic_once_when({
+        let outdir = outdir.clone();
+        move || !partials(&outdir).is_empty()
+    });
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.export(&Selection::All, &out, &force_options(), &m)
+    }));
+    let payload = r.expect_err("the panic did not go on");
+    assert_eq!(
+        panic_text(&*payload),
+        "test hook: the observer panics mid-run"
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), b"the old file");
+    assert_eq!(partials(&outdir), Vec::<String>::new());
+}
+
+#[test]
+fn a_panic_mid_repair_removes_the_copy_then_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = archive(dir.path(), 10);
+    let copy = dir.path().join("copy.lpk");
+    let s = Session::open(&a, &Default::default()).unwrap();
+    let m = panic_once_when({
+        let copy = copy.clone();
+        move || copy.exists()
+    });
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.repair(&copy, &m)));
+    let payload = r.expect_err("the panic did not go on");
+    assert_eq!(
+        panic_text(&*payload),
+        "test hook: the observer panics mid-run"
+    );
+    assert!(!copy.exists(), "a partial copy was left");
 }

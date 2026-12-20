@@ -1045,3 +1045,38 @@ fn workers_start_from_bin_in_the_installed_layout_and_beside_the_host_otherwise(
         bin.join(WORKER_NAME)
     );
 }
+
+#[test]
+fn a_panic_mid_member_removes_the_unfinished_file_then_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut out = FsOut::new(dir.path(), None);
+        out.prepare(&[], &[]).unwrap();
+        out.create(&dir.path().join("m.bin"), false).unwrap();
+        out.write(&[7u8; 4096]).unwrap();
+        assert!(dir.path().join("m.bin").exists());
+        panic!("test hook: the extraction panics mid-member");
+    }));
+    let payload = r.expect_err("the panic did not go on");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"test hook: the extraction panics mid-member")
+    );
+    assert!(
+        !dir.path().join("m.bin").exists(),
+        "an unfinished member was left"
+    );
+}
+
+#[test]
+fn a_finished_member_survives_the_drop_of_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut out = FsOut::new(dir.path(), None);
+        out.prepare(&[], &[]).unwrap();
+        out.create(&dir.path().join("m.bin"), false).unwrap();
+        out.write(&[7u8; 16]).unwrap();
+        out.finish(0).unwrap();
+    }
+    assert_eq!(std::fs::read(dir.path().join("m.bin")).unwrap().len(), 16);
+}
