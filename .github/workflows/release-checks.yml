@@ -237,15 +237,26 @@ jobs:
       - name: Self-test of the signer and the verifier
         shell: pwsh
         run: ./scripts/release-sign-selftest.ps1 -Work "$env:RUNNER_TEMP/signing"
-      - name: Remove the throwaway certificate
+      - name: Remove the throwaway certificates
         if: ${{ always() }}
         shell: pwsh
         run: |
           $t = $env:LITEPACK_TEST_THUMB
-          if (-not $t) { Write-Host 'no certificate was created'; exit 0 }
-          foreach ($s in 'Root', 'TrustedPublisher') { certutil -delstore $s $t | Out-Null }
-          foreach ($c in $t, $env:LITEPACK_TEST_THUMB2) {
-            if ($c) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$c" -ErrorAction SilentlyContinue }
+          $bad = @()
+          if (-not $t) { Write-Host 'no trusted certificate was created' }
+          else {
+            foreach ($s in 'Root', 'TrustedPublisher') {
+              certutil -delstore $s $t
+              if ($LASTEXITCODE -ne 0) { $bad += "certutil -delstore $s $t exited $LASTEXITCODE" }
+              if (Test-Path -LiteralPath "Cert:\LocalMachine\$s\$t") { $bad += "$t is still in LocalMachine\$s" }
+            }
           }
-          Write-Host "removed the certificates $t and $env:LITEPACK_TEST_THUMB2 from Root, TrustedPublisher and My"
-          exit 0
+          foreach ($c in $t, $env:LITEPACK_TEST_THUMB2) {
+            if (-not $c) { continue }
+            # -DeleteKey removes the private key as well as the certificate.
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$c" -DeleteKey -ErrorAction Continue
+            if (Test-Path -LiteralPath "Cert:\CurrentUser\My\$c") { $bad += "$c is still in My" }
+          }
+          foreach ($m in $bad) { Write-Host "::error::$m" }
+          if ($bad) { exit 1 }
+          Write-Host "removed the certificates $t and $env:LITEPACK_TEST_THUMB2 and their keys"

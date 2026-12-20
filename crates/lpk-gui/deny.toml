@@ -9,6 +9,15 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 [advisories]
 yanked = "deny"
 unmaintained = "workspace"
+ignore = [
+  # cookie 0.16.2 comes only through fantoccini -> webdriver 0.53 (a dev-dependency of lpk-gui-e2e, never shipped),
+  # and webdriver takes it with default-features = false: no `private` feature, so PrivateJar::add (the only
+  # affected code) is not compiled. The advisory also needs fork() plus private cookies in several processes,
+  # and Windows has no fork. No patched 0.16.x exists; webdriver 0.53 is the latest fantoccini accepts.
+  # cookie 0.18 (patched, 0.18.4) is in the lockfile for the other dependents. Drop this entry when webdriver moves
+  # to cookie >= 0.18.3.
+  { id = "RUSTSEC-2026-0594", reason = "cookie 0.16.2 only via a dev-only webdriver with the private feature off; no fork on Windows" },
+]
 
 [licenses]
 allow = [
