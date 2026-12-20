@@ -47,6 +47,10 @@ jobs:
           bash scripts/check-book-links.sh book/book
       - name: Built book check (spec, CLI and licensing pages rendered from the committed files; notices page equal to THIRD-PARTY-NOTICES)
         run: bash scripts/check-book-sources.sh --built book/book
+      - name: Every dialog's help link reaches a page of the built book (E9-5)
+        run: |
+          bash scripts/check-book-help.sh --self-test
+          bash scripts/check-book-help.sh book/book
       # The site publishes no font files (docs/LICENSING.md: Source Code Pro is OFL-1.1, not on the allow-list);
       # book/theme/fonts/fonts.css keeps mdBook's bundled fonts out, and an mdBook upgrade must not bring them back.
       - name: No font or third-party licence file in the site

@@ -90,6 +90,8 @@ export function wireAbout(core, t, opener, settings) {
       result.textContent = t("about.failed", { cause: e?.detail ?? e?.message ?? String(e) });
     }
     dialog.showModal();
+    // The help button leads the box; the first link keeps the focus it had.
+    $("about-links").querySelector("button")?.focus();
   }
 
   // From the settings dialog: it closes first (its own handler moves the focus to the gear),
@@ -101,6 +103,8 @@ export function wireAbout(core, t, opener, settings) {
   $("about-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     result.textContent = "";
+    $("about-alert").hidden = true;
+    $("about-alert").textContent = "";
     opener.focus();
   });
 }

@@ -3,6 +3,19 @@
 [Introduction](introduction.md)
 [About these docs](about.md)
 
+# User guide
+
+- [The graphical app](guide/index.md)
+  - [The main window](guide/browser.md)
+  - [New archive](guide/create.md)
+  - [Extract](guide/extract.md)
+  - [Test](guide/test.md)
+  - [Check and repair](guide/check.md)
+  - [History](guide/history.md)
+  - [Update from folder](guide/update.md)
+  - [Settings](guide/settings.md)
+  - [About LitePack](guide/about.md)
+
 # Command-line reference
 
 - [The lpk command](cli/lpk.md)
