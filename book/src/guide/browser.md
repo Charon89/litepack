@@ -67,7 +67,7 @@ When a new version is available, a notice says "LitePack N is available." An ins
 - **Skip this version** stops offering that version; a newer one is still offered.
 
 A portable copy does not update itself: its notice has **Release page**, which opens the release page in your
-browser, and **Later**.
+browser, and **Dismiss**, which closes the notice.
 
 On the command line, `lpk l` lists an archive: see [`lpk l`](../cli/lpk.md#lpk-l).
 
