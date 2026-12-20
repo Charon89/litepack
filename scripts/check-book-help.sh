@@ -24,8 +24,9 @@ check() {
     if [ ! -f "$dir/$page" ]; then
       echo "dialog '$name': its help page $page is not in the built book"; fail=1; continue
     fi
-    if ! grep -q '<h1' "$dir/$page"; then
-      echo "dialog '$name': $page has no heading"; fail=1
+    # mdBook puts <h1 class="menu-title"> on every page; a chapter's own heading has an id.
+    if ! grep -q '<h1 id=' "$dir/$page"; then
+      echo "dialog '$name': $page has no heading of its own"; fail=1
     fi
     if [ -n "$anchor" ] && ! grep -Eq "id=\"$anchor\"" "$dir/$page"; then
       echo "dialog '$name': $page has no anchor #$anchor"; fail=1
@@ -42,14 +43,17 @@ self_test() {
   mkdir -p "$tmp/site/guide"
   printf '%s\n' 'x "https://charon89.github.io/litepack/guide/one.html"' \
     'x "https://charon89.github.io/litepack/guide/two.html#part"' > "$tmp/help.rs"
-  printf '<h1 id="one">One</h1>\n' > "$tmp/site/guide/one.html"
-  printf '<h1>Two</h1><h2 id="part">P</h2>\n' > "$tmp/site/guide/two.html"
+  printf '<h1 class="menu-title">B</h1><h1 id="one">One</h1>\n' > "$tmp/site/guide/one.html"
+  printf '<h1 id="two">Two</h1><h2 id="part">P</h2>\n' > "$tmp/site/guide/two.html"
   check "$tmp/help.rs" "$tmp/site" >/dev/null || { echo "self-test: a good site failed"; return 1; }
   rm "$tmp/site/guide/one.html"
   if check "$tmp/help.rs" "$tmp/site" >/dev/null; then echo "self-test: a missing page passed"; return 1; fi
-  printf '<h1>One</h1>\n' > "$tmp/site/guide/one.html"
-  printf '<h1>Two</h1>\n' > "$tmp/site/guide/two.html"
+  printf '<h1 id="one">One</h1>\n' > "$tmp/site/guide/one.html"
+  printf '<h1 id="two">Two</h1>\n' > "$tmp/site/guide/two.html"
   if check "$tmp/help.rs" "$tmp/site" >/dev/null; then echo "self-test: a missing anchor passed"; return 1; fi
+  printf '<h1 class="menu-title">B</h1>\n' > "$tmp/site/guide/one.html"
+  printf '<h1 id="two">Two</h1><h2 id="part">P</h2>\n' > "$tmp/site/guide/two.html"
+  if check "$tmp/help.rs" "$tmp/site" >/dev/null; then echo "self-test: a page without its own heading passed"; return 1; fi
   : > "$tmp/empty.rs"
   if check "$tmp/empty.rs" "$tmp/site" >/dev/null; then echo "self-test: no links passed"; return 1; fi
   echo "help check self-test: ok"

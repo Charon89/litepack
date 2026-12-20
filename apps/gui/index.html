@@ -105,7 +105,7 @@
   <dialog id="settings" class="settings" data-help="settings" aria-labelledby="settings-title">
     <div class="dialog-head"><h2 id="settings-title" data-string="settings.title"></h2><button type="button" class="help" data-label="help.settings"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-help"></use></svg></button></div>
     <div class="settings-body">
-      <label class="setting"><input id="update-check" type="checkbox" autofocus><span data-string="settings.updates"></span></label>
+      <label class="setting"><input id="update-check" type="checkbox"><span data-string="settings.updates"></span></label>
       <fieldset class="appearance" id="appearance">
         <legend data-string="settings.theme"></legend>
         <label class="setting"><input id="theme-system" type="radio" name="theme" value="system"><span data-string="settings.theme.system"></span></label>
@@ -128,6 +128,7 @@
       <p id="about-state"></p>
       <p id="about-settings" class="about-path" hidden></p>
       <p id="about-install" class="about-path" hidden></p>
+      <p id="about-alert" class="dialog-error" role="alert" hidden></p>
       <ul id="about-links" class="about-links" data-label="about.links"></ul>
       <section class="about-profile" aria-labelledby="about-profile-title">
         <h3 id="about-profile-title" data-string="about.profile.title"></h3>

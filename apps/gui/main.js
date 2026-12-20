@@ -10,7 +10,7 @@ import { createPreview } from "./preview.js";
 import { createMaintainer } from "./maintain.js";
 import { wireAbout } from "./about.js";
 import { wireHelp } from "./help.js";
-import { keyLabel, keyLetter, syncRadios, trapTab, wirePanes, wireRadios } from "./a11y.js";
+import { keyLabel, keyLetter, syncRadios, tabStops, trapTab, wirePanes, wireRadios } from "./a11y.js";
 
 // What went wrong on the page; reported with the listing (CI's check of the built exe fails on
 // any) and shown in the status bar.
@@ -740,6 +740,9 @@ function wireSettingsDialog() {
   gear.addEventListener("click", () => {
     $("settings-alert").hidden = true;
     dialog.showModal();
+    // The help button leads the dialog; the focus goes to the first control of the body (the
+    // controls the build hides are skipped), as it did before the help button.
+    tabStops($("settings").querySelector(".settings-body"))[0]?.focus();
   });
   $("settings-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {

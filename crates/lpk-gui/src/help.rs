@@ -211,9 +211,45 @@ mod tests {
                 "a dialog without a help button: {open}"
             );
         }
+        // The help button leads Settings, so its first body control is focused by script (an
+        // `autofocus` would land on the help button when the build hides that control).
+        assert!(!html.contains("autofocus"), "autofocus in index.html");
+        let main = read(&gui.join("main.js"));
+        assert!(main
+            .contains("tabStops($(\"settings\").querySelector(\".settings-body\"))[0]?.focus()"));
+        // A help failure shows in About's own alert.
+        assert!(html.contains("id=\"about-alert\" class=\"dialog-error\" role=\"alert\" hidden"));
         // The window itself.
         assert!(html.contains("<body data-help=\"browser\">"));
         assert!(html.contains("id=\"help-open\""));
+        // Every script that builds a dialog is one of the covered ones below: a new one fails here.
+        let covered = ["extract.js", "create.js", "maintain.js"];
+        let mut builders = BTreeSet::new();
+        for entry in std::fs::read_dir(&gui).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("js") {
+                continue;
+            }
+            let text = read(&path);
+            let builds = [
+                "el(\"dialog\"",
+                "el('dialog'",
+                "createElement(\"dialog\"",
+                "createElement('dialog'",
+                "createElement(`dialog`",
+                "<dialog",
+            ]
+            .iter()
+            .any(|p| text.contains(p));
+            if builds {
+                builders.insert(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        let covered_set: BTreeSet<String> = covered.iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            builders, covered_set,
+            "a script builds a dialog that has no help check (or a covered one no longer does)"
+        );
         // Built dialogs: every phase's header comes from dialogHead, and the dialog says its page.
         for (file, pages) in [
             ("extract.js", &["extract"][..]),

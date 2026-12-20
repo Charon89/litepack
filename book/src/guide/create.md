@@ -1,7 +1,10 @@
 # New archive
 
-**New archive…** (Ctrl+N) packs files and folders into a new `.lpk` archive. You can also drop files on the
-window, or choose **Add to ".lpk"** from Explorer's menu.
+**New archive…** (Ctrl+N) packs files and folders into a new `.lpk` archive. Explorer's menu has two commands for
+it. **Add to archive…** opens this dialog with the selected files already added. **Add to "NAME.lpk"** does not
+open the dialog: it creates the archive at once with the default choices (Balanced, no password) and shows only
+the progress and the summary described below. Dropping files on the window does not start this dialog; it opens
+the first dropped file as an archive.
 
 ## What to add
 

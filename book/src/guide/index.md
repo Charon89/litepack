@@ -17,8 +17,8 @@ dialog is open.
 - [Settings](settings.md)
 - [About LitePack](about.md)
 
-Anything the window can do, the [`lpk` command](../cli/lpk.md) can do too. Each page names the equivalent
-command.
+Most of what the window does, the [`lpk` command](../cli/lpk.md) can do too, and each page names the equivalent
+command. Settings, About and the preview have no command.
 
 Passwords are never typed into the window itself. When an archive needs one, or a new archive is given one,
 LitePack shows its own password box (a native window) and the page here calls it the password box.

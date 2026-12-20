@@ -66,7 +66,7 @@ export function wireHelp(core, lookup, onError) {
     b.addEventListener("click", () => openHelp(b.closest("[data-help]").dataset.help));
   }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "F1" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+    if (e.key === "F1" && !e.repeat && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
       e.preventDefault();
       openHelp(currentPage());
     }

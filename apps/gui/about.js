@@ -103,6 +103,8 @@ export function wireAbout(core, t, opener, settings) {
   $("about-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     result.textContent = "";
+    $("about-alert").hidden = true;
+    $("about-alert").textContent = "";
     opener.focus();
   });
 }
