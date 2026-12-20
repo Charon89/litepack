@@ -50,16 +50,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # PROBE (removed before the part ends): what does an empty environment expression do?
-  probe-env:
-    name: probe empty environment
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment: ${{ github.event_name == 'push' && 'rehearsal' || '' }}
-    steps:
-      - run: echo "probe ran; environment expression was empty"
-
   # The versions agree, the release is not releasable yet (unsigned, the updater key a placeholder), and this file
   # pins every action by SHA with read-only permissions.
   preflight:
@@ -102,6 +92,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13.7"
       - name: Rust toolchain from rust-toolchain.toml
         run: |
           rustup toolchain install --no-self-update
@@ -117,14 +110,24 @@ jobs:
           PATH="$root/bin:$PATH" cargo tauri --version
           PATH="$root/bin:$PATH" cargo auditable --version
           PATH="$root/bin:$PATH" cargo cyclonedx --version
-      - name: tools.sha256
+      # E7-3 part 2a: the signing tools, here and not in the credentialed job (design section 1): the Artifact Signing
+      # client and the SDK's signtool from NuGet, NSIS and its plugin from the URLs the bundler pins, each at the
+      # SHA-256 of scripts/release-tools.env; the package job puts NSIS where the bundler looks, so it downloads nothing.
+      - name: The signing tools at their pinned SHA-256 (scripts/e7-fetch-tools.py)
+        run: |
+          set -euo pipefail
+          python -I scripts/e7-fetch-tools.py --self-test
+          python -I scripts/e7-fetch-tools.py fetch --env scripts/release-tools.env --out "$(cygpath -m "$RUNNER_TEMP")/tools/bin"
+      - name: The .NET runtimes of this image (the dlib wants .NET 10 or later)
+        run: dotnet --list-runtimes || echo "no dotnet on PATH"
+      - name: tools.sha256 (every file of the artifact but the list)
         id: list
         run: |
           cd "$(cygpath -u "$RUNNER_TEMP")/tools/bin"
-          ls -la
-          sha256sum cargo-tauri.exe cargo-auditable.exe cargo-cyclonedx.exe > tools.sha256
-          test "$(wc -l < tools.sha256)" = 3
-          cat tools.sha256
+          for t in cargo-tauri.exe cargo-auditable.exe cargo-cyclonedx.exe signtool/signtool.exe dlib/Azure.CodeSigning.Dlib.dll NSIS/makensis.exe; do test -f "$t"; done
+          find . -type f ! -name tools.sha256 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum > tools.sha256
+          wc -l tools.sha256
+          grep -E ' \*?(cargo-[a-z]+\.exe|signtool/signtool\.exe|dlib/Azure\.CodeSigning\.Dlib\.dll|NSIS/makensis\.exe)$' tools.sha256
           echo "sha256=$(sha256sum tools.sha256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -257,6 +260,13 @@ jobs:
     needs: [preflight, tools, build-x64, build-arm64]
     runs-on: windows-2025
     timeout-minutes: 60
+    # E7-3 part 2a: a workflow_dispatch run signs, in the `rehearsal` environment (the Public Trust Test profile
+    # alone); a pull_request or push run has an empty expression, which the run of 2026-12-20 showed to give a job
+    # with no environment and no deployment, and stays unsigned. This is the only job with `id-token: write`.
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'rehearsal' || '' }}
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       list: ${{ steps.list.outputs.sha256 }}
     env:
@@ -312,6 +322,33 @@ jobs:
           test "$(wc -l < "$T/unsigned-x64/unsigned.sha256")" = 6
           test "$(wc -l < "$T/unsigned-arm64/unsigned.sha256")" = 6
           cygpath -w "$T/tools" >> "$GITHUB_PATH"
+      # The NSIS the tools job fetched and checked, where tauri-bundler looks (%LOCALAPPDATA%\\tauri\\NSIS): complete,
+      # with NSIS.exe and the plugin at the SHA-1 values it pins, so it downloads nothing (the bundle step fails if it
+      # says it did). Every file is checked again after the copy, and again after the bundle.
+      - name: NSIS into the bundler's cache, checked against tools.sha256
+        run: |
+          set -euo pipefail
+          cache="$(cygpath -u "$LOCALAPPDATA")/tauri"
+          test ! -e "$cache/NSIS" || { echo "already present: $cache/NSIS"; exit 1; }
+          mkdir -p "$cache"
+          cp -r "$T/tools/NSIS" "$cache/NSIS"
+          (cd "$cache" && grep ' \*\?NSIS/' "$T/tools/tools.sha256" | sha256sum -c - | tail -3)
+          echo "NSIS_CACHE=$cache" >> "$GITHUB_ENV"
+      # E7-3 part 2a, signing mode: what the runner has, the claim the federated credential is written from (the claim
+      # only, never the token), then the login (OIDC, no stored secret).
+      - name: The .NET runtimes of this image
+        if: github.event_name == 'workflow_dispatch'
+        run: dotnet --list-runtimes || echo "no dotnet on PATH"
+      - name: The OIDC subject of this job (the claim, never the token)
+        if: github.event_name == 'workflow_dispatch'
+        run: python -I scripts/e7-oidc-sub.py
+      - name: Azure login (OIDC)
+        if: github.event_name == 'workflow_dispatch'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Bundle the x64 and ARM64 installers
         run: |
           set -euo pipefail
@@ -333,6 +370,7 @@ jobs:
             # -v: tauri-bundler runs makensis with -V3 and shows its output, so its warnings can be checked (R330).
             (cd crates/lpk-gui && cargo tauri bundle --ci -v --bundles nsis --target "$triple" --no-binary-patching \
               --no-sign --config "$T/installers/overlay-$arch.json") 2>&1 | tee "$log"
+            if grep -nE "Verifying NSIS package|extracting NSIS|Redownloading|Recreating it" "$log"; then echo "the bundler fetched NSIS itself ($log)"; exit 1; fi
             grep -q "Processing script file" "$log" || { echo "$log holds no makensis output"; exit 1; }
             if grep -nE "warning 6000" "$log"; then echo "makensis warning 6000 in $log"; exit 1; fi
             # The installer's name is the bundler's; exactly one, of this version and architecture.
