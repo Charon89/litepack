@@ -423,7 +423,7 @@ jobs:
             log="$T/installers/bundle-$arch.log"
             if [ "$SIGN" = 1 ]; then
               python -I scripts/e7-nsis-overlay.py --arch "$arch" --bin "$bin" --repo "$(cygpath -m "$PWD")" \
-                --out "$T/installers/overlay-$arch.json" --sign-script "$(cygpath -m "$PWD")/scripts/release-sign.ps1"
+                --out "$T/installers/overlay-$arch.json" --sign-script "$(cygpath -m "$PWD")/scripts/e7-sign-trace.ps1"
               # The signer's bundle window (makensis's output folder) is open for this command only.
               export LITEPACK_UNSIGNED_SHA256="$T/unsigned-$arch/unsigned.sha256" LITEPACK_SIGNED_SHA256="$bin/signed.sha256" \
                 LITEPACK_BUNDLE_WINDOW="$(cygpath -m "$PWD")/$rel/bundle/nsis"
@@ -481,6 +481,11 @@ jobs:
               done
             done < "$list"
             echo "$arch: $checked PEs in the installer equal the build's"
+            if [ "$SIGN" = 1 ]; then
+              echo "$arch: the installer as written: $(ls -la "$setup")"
+              find "$out" -iname 'uninstall.exe' -exec sha256sum {} \;
+              echo "$arch: signed.sha256 lines named uninstall.exe:"; grep -i 'uninstall.exe' "$T/signed-$arch/signed.sha256" || echo "(none)"
+            fi
           done
       # The NSIS installation the bundler used (tauri-bundler 2.10.4: %LOCALAPPDATA%\tauri\NSIS, as no
       # useLocalToolsDir is set): every PE in it, found by content, with its path relative to that folder, so that
@@ -810,6 +815,10 @@ jobs:
       # E7-3 part 2a, signing mode. In a rehearsal the Public Trust Test chain's root is not trusted: it is read from a
       # signed file's own chain, printed, and imported into this runner's machine root store only if its SHA-256 is
       # REHEARSAL_TEST_ROOT_SHA256 of scripts/release-identity.env; while that is empty this step prints it and fails.
+      - name: The leaf certificate of a signed file (Get-AuthenticodeSignature; no secret)
+        if: env.SIGN == '1'
+        run: |
+          pwsh -NoProfile -Command "\$s = Get-AuthenticodeSignature -LiteralPath '$T/signed-x64/lpk.exe'; \$c = \$s.SignerCertificate; 'Status: ' + \$s.Status; 'Subject: ' + \$c.Subject; 'Issuer: ' + \$c.Issuer; 'EKU: ' + ((\$c.EnhancedKeyUsageList | ForEach-Object { \$_.ObjectId + ' (' + \$_.FriendlyName + ')' }) -join '; '); 'NotBefore/NotAfter: ' + \$c.NotBefore.ToString('o') + ' / ' + \$c.NotAfter.ToString('o'); 'Timestamper: ' + \$s.TimeStamperCertificate.Subject"
       - name: Test root of the rehearsal's signatures (printed; imported only at the committed SHA-256)
         if: env.SIGN == '1'
         run: |
