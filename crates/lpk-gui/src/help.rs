@@ -15,9 +15,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The user guide's folder in the documentation site.
-const GUIDE_URL: &str = "https://charon89.github.io/litepack/guide/";
-
 /// A dialog of the GUI, and so a page of the user guide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,11 +68,6 @@ impl HelpPage {
         }
     }
 
-    /// The page's source file under `book/src`.
-    pub fn source(self) -> String {
-        format!("guide/{}.md", self.name())
-    }
-
     /// The fixed address the help control opens.
     pub fn url(self) -> &'static str {
         match self {
@@ -97,6 +89,14 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    /// The user guide's folder in the documentation site.
+    const GUIDE_URL: &str = "https://charon89.github.io/litepack/guide/";
+
+    /// The page's source file under `book/src`.
+    fn source(p: HelpPage) -> String {
+        format!("guide/{}.md", p.name())
+    }
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -133,7 +133,7 @@ mod tests {
                 "{}",
                 p.name()
             );
-            let src = p.source();
+            let src = source(p);
             assert!(book.join(&src).is_file(), "{}: {src} is missing", p.name());
             assert!(
                 summary.contains(&format!("({src})")),

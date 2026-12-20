@@ -5,9 +5,10 @@
 // address. The list of names is crates/lpk-gui/src/help.rs's `HelpPage::ALL`, and its tests read
 // this folder. Text goes in through textContent and attributes only.
 
-const SVG = "http://www.w3.org/2000/svg";
-
 let host = null;
+
+// The string lookup main.js gave (set by wireHelp).
+const t = (key, vars) => host.t(key, vars);
 
 /** Open the guide page `name` in the default browser; a failure goes to `onError`. */
 function openHelp(name) {
@@ -15,7 +16,7 @@ function openHelp(name) {
     return;
   }
   host.core.invoke("about_open", { link: { help: name } }).catch((e) => {
-    host.onError(host.t("help.failed", { cause: e?.detail ?? e?.message ?? String(e) }));
+    host.onError(t("help.failed", { cause: e?.detail ?? e?.message ?? String(e) }));
   });
 }
 
@@ -31,15 +32,9 @@ function button(name, label) {
   b.type = "button";
   b.className = "help";
   b.setAttribute("aria-label", label);
-  b.title = host.t("help.tooltip", { label });
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("class", "icon");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS(SVG, "use");
-  use.setAttribute("href", "#i-help");
-  svg.append(use);
-  b.append(svg);
+  b.title = t("help.tooltip", { label });
+  // The icon is the window's own help button's, copied (no namespace to spell out here).
+  b.append(document.getElementById("help-open").querySelector("svg").cloneNode(true));
   b.addEventListener("click", () => openHelp(name));
   return b;
 }
@@ -54,7 +49,7 @@ export function dialogHead(name, id, title) {
   const h = document.createElement("h2");
   h.id = id;
   h.textContent = title;
-  head.append(h, button(name, host.t("help.dialog", { name: title })));
+  head.append(h, button(name, t("help.dialog", { name: title })));
   return head;
 }
 
@@ -63,8 +58,8 @@ export function dialogHead(name, id, title) {
  * `data-label` string and pointing at the page of the nearest `data-help`) and F1. `core` is
  * Tauri's core API, `t` the string lookup, `onError` shows a failure.
  */
-export function wireHelp(core, t, onError) {
-  host = { core, t, onError };
+export function wireHelp(core, lookup, onError) {
+  host = { core, t: lookup, onError };
   for (const b of document.querySelectorAll("button.help")) {
     const label = t(b.dataset.label);
     b.title = t("help.tooltip", { label });
