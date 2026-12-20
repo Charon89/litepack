@@ -175,7 +175,8 @@ in `data\`. The allow-list names them one at a time (R313, from the first full d
 - The shell's display-string cache (MuiCache): the `Shell\MuiCache` key with
   `lpk-gui.exe`'s `ApplicationCompany` and `FriendlyAppName`, only under the run folder's path (`diff --run-folder`,
   which the job passes; by default `RUNNER_TEMP\portable-run\LitePack`), and `LangID`.
-- Explorer's UserAssist session counter and its Windows Terminal entry, which change on the runner on their own.
+- Explorer's UserAssist session counter and its Windows Terminal entry, which change on the runner on their own, and
+  its usage record of the GUI keyed by the GUI's AppUserModelID, `org.litepack.gui` (R415; added or changed only).
 - The WebView2 runtime's per-user records: the subtrees `HKCU\Software\Microsoft\EdgeWebView` and
   `HKCU\Software\Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` (the runtime's GUID), and
   nothing wider.
@@ -462,7 +463,10 @@ credential, no OIDC token and no cache. Every action is pinned by its 40-hex com
   never guessed. The windows-11-arm image, a client Windows with Store apps and Firefox, writes more on its own than
   windows-2025 does; each run so far showed a few records of its own (R406: the Start and Search client's WebView2
   data and Firefox's background tasks; R407: the Widgets package's settings hive log). On windows-2025 the Start menu
-  host's settings hive log changed once while the installer added its shortcut (R413, run 50623496774). Windows' device census,
+  host's settings hive log changed once while the installer added its shortcut (R413, run 50623496774), and the
+  image's Firefox ran its default-browser agent during a job, writing under its own `Mozilla` folders and key (R414,
+  run 50648227964; R406 had allowed only its background-task profiles). Explorer's usage record of the GUI keyed by
+  its AppUserModelID is allowed beside the one keyed by its path (R415, CI run 50648249637). Windows' device census,
   which records its scheduled run under `CurrentVersion\Census`, is allowed on both runners (R407). The signing checks and the upgrade from a previous public release are part 2's.
 
 **The assets.** For version `<v>`: `LitePack_<v>_x64-setup.exe` and `LitePack_<v>_arm64-setup.exe` (the bundler's
