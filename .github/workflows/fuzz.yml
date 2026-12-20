@@ -162,8 +162,8 @@ jobs:
           sym="$(command -v "${LPK_SYM_LOOKUP:-llvm-symbolizer}" || true)"
           [ -n "$sym" ] || sym="$(pick || true)"
           if [ -z "$sym" ] && [ -z "${LPK_SYM_NO_APT:-}" ]; then
-            sudo apt-get update -qq || echo "::warning::apt-get update failed; going on"
-            sudo apt-get install -y -qq llvm || echo "::warning::apt-get install llvm failed; going on"
+            timeout 120 sudo apt-get update -qq || echo "::warning::apt-get update failed; going on"
+            timeout 120 sudo apt-get install -y -qq llvm || echo "::warning::apt-get install llvm failed; going on"
             sym="$(command -v "${LPK_SYM_LOOKUP:-llvm-symbolizer}" || true)"
             [ -n "$sym" ] || sym="$(pick || true)"
           fi

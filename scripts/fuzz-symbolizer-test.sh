@@ -32,11 +32,13 @@ mk() { mkdir -p "$(dirname "$1")"; printf '#!/bin/sh\nexit 0\n' > "$1"; chmod +x
 # run_case <name> <lookup name> <want ASAN path or NONE> ; roots in $tmp/lib and $tmp/bin
 run_case() {
   local name="$1" lookup="$2" want="$3" out rc=0
-  local env_file="$tmp/env-$name"
+  local env_file="$tmp/env-$name" apt_env=(LPK_SYM_NO_APT=1)
+  [ -z "${APT_CASE:-}" ] || apt_env=(LPK_SYM_APT=on)
   : > "$env_file"
   out="$(env -i PATH="$tmp/path:$PATH" LPK_SYM_LIB_DIR="$tmp/lib" LPK_SYM_BIN_DIR="$tmp/bin" \
-    LPK_SYM_LOOKUP="$lookup" LPK_SYM_NO_APT=1 GITHUB_ENV="$env_file" \
+    LPK_SYM_LOOKUP="$lookup" "${apt_env[@]}" GITHUB_ENV="$env_file" \
     bash -e "$tmp/step.sh" 2>&1)" || rc=$?
+  printf '%s\n' "$out" > "$tmp/out-$name"
   local got
   got="$(sed -n 's/^ASAN_SYMBOLIZER_PATH=//p' "$env_file")"
   [ -n "$got" ] || got=NONE
@@ -80,6 +82,13 @@ if [ -x "$tmp/lib/llvm-30/bin/llvm-symbolizer" ]; then
 else
   run_case not-executable fake-sym-absent "$tmp/lib/llvm-14/bin/llvm-symbolizer"
 fi
+
+# 6. none anywhere and apt is tried: a fake sudo that exits 100 (the 2026-11-27 failure) must not fail the step.
+rm -rf "$tmp/lib" "$tmp/bin"; mkdir -p "$tmp/lib" "$tmp/bin"
+printf '#!/bin/sh\necho "fake sudo: $*" >&2\nexit 100\n' > "$tmp/path/sudo"; chmod +x "$tmp/path/sudo"
+APT_CASE=1 run_case apt-fails fake-sym-absent NONE
+case "$(cat "$tmp/out-apt-fails" 2>/dev/null)" in *"apt-get update failed"*"apt-get install llvm failed"*) echo "ok   apt-fails warnings" ;; *) echo "FAIL apt-fails warnings"; fails=$((fails + 1)) ;; esac
+rm -f "$tmp/path/sudo"
 
 if [ "$fails" -ne 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
