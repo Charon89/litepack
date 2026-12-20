@@ -319,7 +319,7 @@ function Zip([string]$folder, [string]$name, [string[]]$files) {
 }
 function Verifier([string]$folder, [string]$list, [string]$subj, [string[]]$extra = @()) {
     return (Py (@($verifier, $folder, '--signed', $list, '--subject', $subj, '--issuer', 'CN=LitePack Test',
-        '--eku', '1.3.6.1.5.5.7.3.3', '--mode', 'rehearsal', '--signtool', $signtool) + $extra))
+        '--eku', '1.3.6.1.5.5.7.3.3', '--mode', 'selftest', '--signtool', $signtool) + $extra))
 }
 $zipName = "litepack-$ver-windows-x64-cli.zip"
 
@@ -352,9 +352,9 @@ $r = Verifier $good $signedList 'CN=Someone Else'
 Assert ($r.Rc -ne 0 -and $r.Out -match "expected 'CN=Someone Else'") 'verifier fails on a wrong expected subject'
 $r = Verifier $good $signedList 'CN=LitePack Test, O=Nobody, C=ZZ'
 Assert ($r.Rc -ne 0 -and $r.Out -match 'signed by') 'verifier compares the full DN: a longer expected DN does not match'
-$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=Other CA', '--eku', '1.3.6.1.5.5.7.3.3', '--mode', 'rehearsal', '--signtool', $signtool)
+$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=Other CA', '--eku', '1.3.6.1.5.5.7.3.3', '--mode', 'selftest', '--signtool', $signtool)
 Assert ($r.Rc -ne 0 -and $r.Out -match 'issued by') 'verifier fails on a wrong issuer'
-$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=LitePack Test', '--eku', '1.2.3.4', '--mode', 'rehearsal', '--signtool', $signtool)
+$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=LitePack Test', '--eku', '1.2.3.4', '--mode', 'selftest', '--signtool', $signtool)
 Assert ($r.Rc -ne 0 -and $r.Out -match "missing \['1\.2\.3\.4'\]") 'verifier fails on a missing EKU (the pinned set is closed)'
 
 # A zip inside the asset is refused unless allow-listed, whatever it holds.

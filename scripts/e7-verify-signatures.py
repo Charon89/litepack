@@ -57,6 +57,7 @@ import importlib.util
 import json
 import os
 import re
+import base64
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,7 @@ def _load(name, file):
 
 
 art = _load("e7_artefacts", "e7-artefacts.py")
+testroot = _load("e7_test_root", "e7-test-root.py")
 Fail = art.Fail
 
 CHAIN_HEADER = "Signing Certificate Chain:"
@@ -171,16 +173,30 @@ def run_signtool(exe, path):
 
 
 CERT_SCRIPT = (
-    "$s = Get-AuthenticodeSignature -LiteralPath $env:LPK_VERIFY_FILE; $c = $s.SignerCertificate; $chain = @(); "
+    "$s = Get-AuthenticodeSignature -LiteralPath $env:LPK_VERIFY_FILE; $c = $s.SignerCertificate; $chain = @(); $selfsigned = $false; "
     "if ($c) { $ch = New-Object System.Security.Cryptography.X509Certificates.X509Chain; "
-    "$ch.ChainPolicy.RevocationMode = 'NoCheck'; [void]$ch.Build($c); "
+    "$ch.ChainPolicy.RevocationMode = 'NoCheck'; "
+    "foreach ($b in ($env:LPK_VERIFY_EXTRA -split ';' | Where-Object { $_ })) { "
+    "[void]$ch.ChainPolicy.ExtraStore.Add((New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (,[Convert]::FromBase64String($b)))) }; "
+    "[void]$ch.Build($c); $top = $ch.ChainElements[$ch.ChainElements.Count - 1].Certificate; "
+    "$selfsigned = ($top.Subject -eq $top.Issuer); "
     "$sha = [System.Security.Cryptography.SHA256]::Create(); "
     "$chain = @($ch.ChainElements | ForEach-Object { ([BitConverter]::ToString($sha.ComputeHash($_.Certificate.RawData)) -replace '-', '').ToLowerInvariant() }) }; "
     "[pscustomobject]@{ Status = $s.Status.ToString(); "
     "Subject = $(if ($c) { $c.Subject } else { $null }); Issuer = $(if ($c) { $c.Issuer } else { $null }); "
     "Eku = @($(if ($c) { $c.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId } })); "
-    "Chain = @($chain) } | ConvertTo-Json -Compress"
+    "Chain = @($chain); RootSelfSigned = [bool]$selfsigned } | ConvertTo-Json -Compress"
 )
+
+
+def embedded_certs(path):
+    """The DER certificates of the file's own certificate table (PKCS#7 `certificates`: the chain Authenticode embeds,
+    the root included; scripts/e7-test-root.py reads the same place). [] for a file with no signature."""
+    try:
+        data = Path(path).read_bytes()
+        return list(testroot.certificates(testroot.security_blob(data)))
+    except SystemExit:
+        return []
 
 
 def cert_info(path):
@@ -189,7 +205,9 @@ def cert_info(path):
     ps = shutil.which("pwsh") or shutil.which("powershell")
     if not ps:
         raise Fail("no PowerShell to read the signing certificate with")
-    env = dict(os.environ, LPK_VERIFY_FILE=str(path))
+    embedded = embedded_certs(path)
+    env = dict(os.environ, LPK_VERIFY_FILE=str(path),
+               LPK_VERIFY_EXTRA=";".join(base64.b64encode(c).decode("ascii") for c in embedded))
     if Path(ps).stem.lower() == "powershell":
         env.pop("PSModulePath", None)  # a parent pwsh 7's module path breaks Windows PowerShell's Security module
     r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", CERT_SCRIPT], capture_output=True, env=env)
@@ -200,6 +218,8 @@ def cert_info(path):
     info["Eku"] = [eku] if isinstance(eku, str) else list(eku or [])
     chain = info.get("Chain")
     info["Chain"] = [chain] if isinstance(chain, str) else list(chain or [])
+    info["Embedded"] = [hashlib.sha256(c).hexdigest() for c in embedded]
+    info["RootSelfSigned"] = bool(info.get("RootSelfSigned"))
     return info
 
 
@@ -277,16 +297,20 @@ def pinned_ekus(identity):
 
 
 def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset(), sevenzip=None, allow_unpinned=False,
-          extra_files=None, refuse_roots=frozenset()):
+          extra_files=None, refuse_roots=frozenset(), require_roots=frozenset(), require_selfsigned=False):
     """(lines, errors) over unpacked artefacts. `verify(path)` returns (rc, text) of signtool for one file,
     `certinfo(path)` the certificate's {'Subject', 'Issuer', 'Eku', 'Chain'}; `identity` is {'subject', 'issuer',
     'ekus'} (issuer and ekus may be empty: unpinned; the leaf's EKUs must equal the pinned set exactly); `allow` is the
     set of SHA-256 of nested archives that may exist; `signed` is a set of SHA-256 or {arch: set} (an artefact's PEs
     must be on its own architecture's list); `extra_files` is {base name: SHA-256} of non-PE files that may exist (a
-    name passes only with that content); `refuse_roots` is the SHA-256 of certificates that no chain may contain."""
+    name passes only with that content); `refuse_roots` is the SHA-256 of certificates that neither the built chain
+    nor the file's own embedded certificates may contain; `require_roots` must be found on EVERY signed PE, in the
+    chain or the embedded set (the rehearsal's positive control: it proves the detection sees the test root);
+    `require_selfsigned`: the built chain must end in a self-signed certificate (a partial chain fails)."""
     lines, errors, cache = [], [], {}
     extra_files = dict(extra_files or {})
     refuse_roots = {r.lower() for r in refuse_roots}
+    require_roots = {r.lower() for r in require_roots}
     archs = {a.name: a.arch for a in artefacts}
     want = norm_dn(identity.get("subject", ""))
     if not want:
@@ -365,9 +389,15 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
             if want_ekus and got_ekus != want_ekus:
                 problems.append(f"the certificate's EKUs differ from the pinned set: missing {sorted(want_ekus - got_ekus)}, "
                                 f"extra {sorted(got_ekus - want_ekus)}")
-            hit = sorted(set(c.lower() for c in info.get("Chain") or []) & refuse_roots)
+            found = set(c.lower() for c in (info.get("Chain") or []) + (info.get("Embedded") or []))
+            hit = sorted(found & refuse_roots)
             if hit:
-                problems.append(f"its chain contains the refused (test) root {hit[0]}")
+                problems.append(f"its chain or embedded certificates contain the refused (test) root {hit[0]}")
+            if require_selfsigned and not info.get("RootSelfSigned"):
+                problems.append("its built chain does not end in a self-signed root (a partial chain)")
+            for r in sorted(require_roots - found):
+                problems.append(f"the pinned test root {r} is in neither its chain nor its embedded certificates "
+                                f"(the positive control failed)")
         if problems:
             errors += [f"{label} ({h}): {p}" for p in problems]
         else:
@@ -410,17 +440,25 @@ def read_signed_args(items):
     return out
 
 
-def refused_roots(mode):
-    """The SHA-256 of the roots a chain may not contain in this mode: none in a rehearsal, the committed test root in
-    any other mode (it fails if that value is missing, so a release can never silently trust the test root)."""
-    if mode == "rehearsal":
-        return frozenset()
+def committed_test_root():
     env = HERE / "release-identity.env"
     for line in env.read_text(encoding="utf-8").splitlines():
         k, _, v = line.partition("=")
         if k == "REHEARSAL_TEST_ROOT_SHA256" and re.fullmatch(r"[0-9a-fA-F]{64}", v.strip()):
-            return frozenset({v.strip().lower()})
-    raise Fail(f"no REHEARSAL_TEST_ROOT_SHA256 in {env}: the test root cannot be refused")
+            return v.strip().lower()
+    raise Fail(f"no REHEARSAL_TEST_ROOT_SHA256 in {env}: the test root can be neither refused nor required")
+
+
+def refused_roots(mode):
+    """The SHA-256 of the roots a chain may not contain in this mode: none in a rehearsal or the CI self-test, the
+    committed test root in any other mode (it fails if that value is missing, so a release can never silently trust
+    the test root)."""
+    return frozenset() if mode in ("rehearsal", "selftest") else frozenset({committed_test_root()})
+
+
+def required_roots(mode):
+    """Rehearsal's positive control: the committed test root must be found on every PE."""
+    return frozenset({committed_test_root()}) if mode == "rehearsal" else frozenset()
 
 
 def report(lines, errors):
@@ -593,9 +631,11 @@ def main(argv):
     ap.add_argument("--issuer")
     ap.add_argument("--eku", action="append", default=[],
                     help="a pinned EKU OID; repeat for the closed set (the leaf's EKUs must equal it exactly)")
-    ap.add_argument("--mode", choices=("rehearsal", "release"),
+    ap.add_argument("--mode", choices=("rehearsal", "release", "selftest"),
                     help="rehearsal: the Public Trust Test chain may be trusted; any other mode refuses a chain that "
-                         "contains the committed test root (REHEARSAL_TEST_ROOT_SHA256 of scripts/release-identity.env)")
+                         "contains the committed test root (REHEARSAL_TEST_ROOT_SHA256 of scripts/release-identity.env) and "
+                         "requires a self-signed root; rehearsal also requires that test root on every PE; selftest "
+                         "(the CI self-test's throwaway certificate) does neither")
     ap.add_argument("--allow-nested", action="append", default=[])
     ap.add_argument("--allow-file", action="append", default=[],
                     help="<base name>=<sha256>: a non-PE file that may exist, only with that content")
@@ -626,6 +666,7 @@ def main(argv):
                 raise Fail(f"--allow-file {item!r}: expected <base name>=<64 hex SHA-256>; a name alone no longer passes")
             extra[name] = digest
         refuse = refused_roots(a.mode)
+        require = required_roots(a.mode)
         exe = find_signtool(a.signtool)
         with tempfile.TemporaryDirectory() as work:
             work = Path(work)
@@ -635,7 +676,8 @@ def main(argv):
             arts = [art.unpack(p, arch, kind, work / "unpacked" / f"{arch}-{kind}-{i}", a.sevenzip)
                     for i, (p, arch, kind) in enumerate(found)]
             return report(*check(arts, signed, ident, lambda p: run_signtool(exe, p), cert_info, work / "verify",
-                                 frozenset(a.allow_nested), a.sevenzip, a.allow_unpinned, extra, refuse))
+                                 frozenset(a.allow_nested), a.sevenzip, a.allow_unpinned, extra, refuse, require,
+                                 a.mode == "release"))
     except (Fail, OSError, zipfile.BadZipFile, json.JSONDecodeError) as e:
         print(f"e7-verify-signatures: {e}", file=sys.stderr)
         return 1
@@ -837,6 +879,27 @@ def self_test():
         lines, errors = run("test-root-allowed", full, signed)
         ok("check: the same chain passes when nothing is refused (rehearsal)", errors == [])
         infos[hashes["b.exe"]] = good_info
+        infos[hashes["b.exe"]] = {**good_info, "Chain": ["cd" * 32], "Embedded": [root.upper()]}
+        lines, errors = run("test-root-embedded", full, signed, refuse_roots=frozenset({root}))
+        ok("check: the test root only among the embedded certificates is refused (a partial built chain cannot hide it)",
+           len(errors) == 1 and "b.exe" in errors[0] and "embedded certificates contain the refused" in errors[0])
+        infos[hashes["b.exe"]] = {**good_info, "RootSelfSigned": False}
+        lines, errors = run("partial", full, signed, require_selfsigned=True)
+        ok("check: outside a rehearsal a chain that does not end in a self-signed root fails",
+           len(errors) == 2 and all("partial chain" in e for e in errors))
+        infos[hashes["a.exe"]] = {**good_info, "RootSelfSigned": True, "Chain": [root]}
+        infos[hashes["b.exe"]] = {**good_info, "RootSelfSigned": True, "Embedded": [root.upper()]}
+        lines, errors = run("control-ok", full, signed, require_roots=frozenset({root}), require_selfsigned=True)
+        ok("check: the positive control passes when every PE shows the pinned root (chain or embedded)", errors == [])
+        infos[hashes["b.exe"]] = {**good_info, "RootSelfSigned": True}
+        lines, errors = run("control-missing", full, signed, require_roots=frozenset({root}))
+        ok("check: the positive control fails on a PE that shows no pinned root",
+           len(errors) == 1 and "b.exe" in errors[0] and "positive control failed" in errors[0])
+        infos[hashes["a.exe"]] = good_info
+        infos[hashes["b.exe"]] = good_info
+        ok("required_roots: rehearsal requires the committed root, release and selftest none",
+           len(required_roots("rehearsal")) == 1 and required_roots("release") == frozenset() == required_roots("selftest"))
+        ok("refused_roots: the CI self-test refuses none", refused_roots("selftest") == frozenset())
         ok("refused_roots: a rehearsal refuses none", refused_roots("rehearsal") == frozenset())
         ok("refused_roots: any other mode refuses the committed test root", len(refused_roots("release")) == 1)
         lines, errors = run("unpinned-ok", full, signed, unpinned, allow_unpinned=True)
