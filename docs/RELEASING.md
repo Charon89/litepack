@@ -513,3 +513,38 @@ confirmed again on a signed installer.
 **A rehearsal.** Once the workflow is on `main`: `gh workflow run release.yml --ref main`, then
 `gh run list --workflow release.yml` and `gh run view <id>`. The artifacts (`unsigned-x64`, `unsigned-arm64`,
 `installers`) are kept for 7 days, `release-assets` for 14. They are unsigned test builds, not releases.
+
+## Signing (E7-3)
+
+Part 1 of E7-3 builds the two scripts that sign and check, and proves them in CI with a throwaway certificate. The
+real signing identity (Azure Artifact Signing, `docs/notes/e7-design.md` section 2) is wired in by part 2.
+
+**`scripts/release-sign.ps1`, the one signer** (PowerShell 7). A job step calls it with a list of files and Tauri's
+`signCommand` will call it with one path (`%1`), so every setting but the files can come from an environment variable
+(a parameter wins; the table is in the script's header). It signs a file only if its SHA-256 is on `unsigned.sha256`
+or `tools.sha256`; leaves alone a file already on `signed.sha256`; refuses anything else with the name and hash and a
+non-zero exit. All files are checked before any is signed, so one refusal signs nothing. While a bundle window is
+open (`-BundleDir` or `LITEPACK_BUNDLE_WINDOW` names an existing folder, set by the step that runs the bundler), a PE
+directly in that folder, the uninstaller or installer makensis writes, is accepted too. After each signature the
+file's new SHA-256 and name are appended to `signed.sha256`. Backends: `azure` signs with `signtool sign /fd SHA256
+/tr http://timestamp.acs.microsoft.com /td SHA256 /dlib <dlib> /dmdf <metadata.json> <file>` (`-DryRun` prints the
+command and runs nothing; the metadata file is named, never printed); `test` signs with a certificate of the current
+user's store, by thumbprint. `signtool.exe` is the Windows SDK's highest version, compared numerically, unless given.
+
+**`scripts/e7-verify-signatures.py`, the verifier.** Given a folder of release assets, `signed.sha256` and the expected
+subject, it unpacks each installer (7-Zip) and zip with the code of `scripts/e7-artefacts.py`, finds every PE by
+content, requires each (installers and uninstallers included) to be on `signed.sha256`, runs `signtool verify /pa /v
+/tw` on it, fails on a missing timestamp (no `The signature is timestamped:` line; signtool exits 2 with `SignTool
+Warning: File is not timestamped`), and compares the signer's common name, the `Issued to:` of the last certificate
+under `Signing Certificate Chain:`, with the expected subject (a `CN=` value, or a DN whose CN is taken). `--self-test`
+runs on any machine with recorded signtool outputs.
+
+**The self-test** is the job `signing` of `release-checks.yml` (`scripts/release-sign-selftest.ps1`): a throwaway
+`CN=LitePack Test` certificate trusted on that runner only and removed at the end, tiny PEs built with `rustc`, and the
+cases of the acceptance (listed signed, unlisted refused, already signed untouched, the bundle window open and closed,
+the verifier on good, unsigned, untimestamped, untrusted and wrong-subject sets, inside a zip). No secret, no
+download, no `release` or `rehearsal` environment.
+
+**What part 2 adds:** the pinned Artifact Signing dlib and `signtool` from NuGet, in `tools.sha256`; `azure/login` over
+OIDC in `package`, behind the `release` and `rehearsal` environments; `release-sign.ps1` as Tauri's `signCommand`
+and for `package`'s own step; the verifier in `assemble` and, for the installed files, in `verify`.
