@@ -212,13 +212,14 @@ FIREFOX_BACKGROUND_TASKS = r"%APPDATA%\Mozilla\Firefox\Background Tasks Profiles
 CENSUS = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Census"
 WEBEXPERIENCE_SETTINGS = r"%LOCALAPPDATA%\Packages\MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy\Settings"
 # R413 (release.yml run 50623496774's verify-x64, job 156216146672, windows-2025, on main at b6a4d53): the Start menu
-# host's settings hive log, rewritten on its own as R407's Widgets one is; the only entry not allowed after the uninstall.
+# host's settings hive log, first seen changed between the snapshot before the install and the one after the installed
+# GUI, the window in which the installer adds its Start menu shortcut; the only entry not allowed after the uninstall.
 STARTMENU_SETTINGS = r"%LOCALAPPDATA%\Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\Settings"
 ALLOW = [
     # R413.
     {"kind": "file-changed-pattern", "path": STARTMENU_SETTINGS, "name": r"settings\.dat\.LOG[12]",
-     "reason": "the Start menu host's own settings hive log, which Windows rewrites on its own (R413, release.yml "
-               "run 50623496774)"},
+     "reason": "the Start menu host's own settings hive log, which Windows rewrites when the Start menu changes, "
+               "as when the installer adds its shortcut (R413, release.yml run 50623496774)"},
     # R407.
     {"kind": "key", "path": CENSUS,
      "reason": "Windows' device census (its scheduled Census task) recording its last run for the user; LitePack "
