@@ -611,11 +611,24 @@ jobs:
         with:
           name: unsigned-arm64
           path: ${{ runner.temp }}/unsigned-arm64
+      # Signing mode: the installed PEs are the signed ones; their six hashes replace the build's list below.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: signed-arm64
+          path: ${{ runner.temp }}/signed-arm64
       - name: Check the downloads against their lists and the lists against the jobs' outputs
         env:
           LIST: ${{ needs.package.outputs.list }}
           ARM64_LIST: ${{ needs.build-arm64.outputs.list }}
+          SHIPPED_ARM64: ${{ needs.package.outputs.shipped_arm64 }}
         run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            test "$(sha256sum "$T/signed-arm64/shipped.sha256" | cut -d ' ' -f 1)" = "$SHIPPED_ARM64" || { echo "shipped.sha256 is not the package job's"; exit 1; }
+            echo "WANT=$T/signed-arm64/shipped.sha256" >> "$GITHUB_ENV"
+          else
+            echo "WANT=$T/unsigned-arm64/unsigned.sha256" >> "$GITHUB_ENV"
+          fi
           test "$(sha256sum "$T/setup/installers.sha256" | cut -d ' ' -f 1)" = "$LIST" || { echo "installers.sha256 is not the package job's"; exit 1; }
           test "$(sha256sum "$T/unsigned-arm64/unsigned.sha256" | cut -d ' ' -f 1)" = "$ARM64_LIST" || { echo "unsigned.sha256 is not build-arm64's"; exit 1; }
           (cd "$T/setup" && sha256sum -c installers.sha256)
@@ -640,7 +653,7 @@ jobs:
             [ "$m" = "aa64" ] || { echo "error: $p is not ARM64" >&2; exit 1; }
           done
           for p in "${pes[@]}"; do
-            want="$(grep -E " \*?$(basename "$p")\$" "$T/unsigned-arm64/unsigned.sha256" | cut -d ' ' -f 1 || true)"
+            want="$(grep -E " \*?$(basename "$p")\$" "$WANT" | cut -d ' ' -f 1 || true)"
             got="$(sha256sum "$INST/$p" | cut -d ' ' -f 1)"
             test -n "$want" && test "$got" = "$want" || { echo "$p: installed $got, built $want"; exit 1; }
             echo "$p: the built one"
@@ -765,8 +778,13 @@ jobs:
             check "$T/tools" tools.sha256 "$TOOLS_LIST"
             check "$T/signed-x64" shipped.sha256 "$SHIPPED_X64"
             check "$T/signed-arm64" shipped.sha256 "$SHIPPED_ARM64"
-            check "$T/signed-x64" signed.sha256 "$SIGNED_X64"
-            check "$T/signed-arm64" signed.sha256 "$SIGNED_ARM64"
+            # signed.sha256 also names files that are not in this artifact (plugin copies, the installer): only its
+            # own hash is checked, against the package job's output.
+            for a in x64 arm64; do
+              case "$a" in x64) want="$SIGNED_X64" ;; *) want="$SIGNED_ARM64" ;; esac
+              test -n "$want" && test "$(sha256sum "$T/signed-$a/signed.sha256" | cut -d ' ' -f 1)" = "$want" \
+                || { echo "signed-$a/signed.sha256 is not the package job's"; exit 1; }
+            done
             test "$(wc -l < "$T/signed-x64/shipped.sha256")" = 6
             test "$(wc -l < "$T/signed-arm64/shipped.sha256")" = 6
           fi
