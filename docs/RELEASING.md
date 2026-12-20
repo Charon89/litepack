@@ -601,7 +601,7 @@ environment's secrets (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION
 `ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`) point at the Public Trust Test profile; only `sign` has
 `id-token: write`, and `scripts/e7-preflight.py workflow` rejects an `environment:`, a `secrets.` reference or an
 `id-token` anywhere else (and any environment but the rehearsal one, any secret outside those six). The `release`
-environment and the `v*` tag trigger are part 2b's.
+environment and the `v*` tag trigger are part 2b-2's.
 
 **The tools** are fetched by the credential-free `tools` job (`scripts/e7-fetch-tools.py`) at the versions and SHA-256
 of `scripts/release-tools.env` (how each was computed is in that file): the NuGet packages
@@ -622,7 +622,7 @@ into the overlay by `scripts/e7-nsis-overlay.py --sign-script`) pointing at the 
 on the private `TEMP` folder of that one command (which must be empty after each bundle, and is then removed).
 The Artifact Signing dlib echoes the metadata file's keys and values on every signature; `release-sign.ps1` drops that
 block from signtool's output (`scripts/release-sign-output.ps1`), each bundle step fails if its log names one of the
-three keys, and a step before the uploads checks every text file the job uploads, by key name only. The Azure session
+three keys (and, from part 2b-1, replaces the metadata file's values and the endpoint's host in every other line), and a step before the uploads checks every non-PE file the job uploads for the key names and for the values (see the guard below). The Azure session
 is cleared right after the bundle step (`az account clear`). `--no-binary-patching` stays. It uploads `signed-x64` and
 `signed-arm64` (the signed PEs, `shipped.sha256` with their six hashes, and `signed.sha256` with everything the job
 signed) and the installers.
@@ -635,7 +635,7 @@ chain's root is not trusted: `scripts/e7-test-root.py` reads it from a signed fi
 SHA-256, and `assemble` imports it into the runner's machine root store only if that SHA-256 equals
 `REHEARSAL_TEST_ROOT_SHA256` in `release-identity.env`. While that value is empty the step prints the SHA-256 and
 fails, and the controller commits it. `smoke-*` and `verify-*` run the signed assets and do not verify signatures yet
-(they need no root); the installed-file signature checks are part 2b's.
+(they need no root); the `verify-*` jobs require every installed PE on `signed.sha256` (part 2b-1, below).
 
 ### The hardening before production (E7-3 part 2b-1)
 

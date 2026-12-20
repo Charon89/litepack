@@ -50,7 +50,8 @@ list beforehand; the script accepts them only while that step runs, and the cred
 `package` compares the pre-sign uninstaller with the installer's stub, `assemble` requires every PE inside each
 installer to be on that architecture's `signed.sha256`, and `verify` requires every PE it installs, `uninstall.exe`
 included, to be on it. **What stays trusted inside `sign`:** the runner image (its Python, cargo, bash, PowerShell, Azure
-CLI), the pinned tauri-cli, NSIS (and `nsis_tauri_utils`) and Microsoft's signing tools (signtool and the
+CLI; not 7-Zip, which `sign` does not run), the image's own `signtool`, which the bundler calls to verify each
+resource it signs, the pinned tauri-cli, NSIS (and `nsis_tauri_utils`) and Microsoft's signing tools (signtool and the
 dlib), the checked-out repository's scripts, and the actions it uses, each pinned by commit SHA (`actions/checkout`,
 `actions/download-artifact`, `actions/upload-artifact`, `azure/login`). Nothing else runs beside the token, which stays
 in the environment of the whole job: the job is as short as the work allows, and what follows the bundle is not in it.
@@ -157,10 +158,10 @@ or publisher name as a business [POL].
 | Item | Lives in | Held by | Used by |
 |---|---|---|---|
 | Identity validation, certificate profile | the owner's Azure subscription | the owner (MFA) | — |
-| Permission to sign | an Entra app registration whose federated credential names this repository's `release` environment and whose only role is Artifact Signing Certificate Profile Signer on the production profile [AS-RR] | the owner | `package` on a tag, over OIDC; GitHub stores only the client, tenant and subscription IDs |
-| Permission to rehearse | a second app registration, federated with the `rehearsal` environment, the signer role on the Public Trust Test profile only [AS-RR] | the owner | `package` on a branch run |
-| `release` environment | repository settings: reviewer the owner (self-review allowed), deployment tags `v*` [GH-ENV] | the owner | `package` on a tag |
-| `rehearsal` environment | repository settings: branches allowed, no tags; no reviewer, since its signatures are untrusted off the runner and lapse with their 72-hour certificates [AS-TM][AS-RR][AS-CM] | the owner | `package` on a branch run |
+| Permission to sign | an Entra app registration whose federated credential names this repository's `release` environment and whose only role is Artifact Signing Certificate Profile Signer on the production profile [AS-RR] | the owner | `sign` on a tag, over OIDC; GitHub stores only the client, tenant and subscription IDs |
+| Permission to rehearse | a second app registration, federated with the `rehearsal` environment, the signer role on the Public Trust Test profile only [AS-RR] | the owner | `sign` on a branch run |
+| `release` environment | repository settings: reviewer the owner (self-review allowed), deployment tags `v*` [GH-ENV] | the owner | `sign` on a tag |
+| `rehearsal` environment | repository settings: branches allowed, no tags; no reviewer, since its signatures are untrusted off the runner and lapse with their 72-hour certificates [AS-TM][AS-RR][AS-CM] | the owner | `sign` on a branch run |
 | Updater (minisign) private key | removable media, encrypted with the key's password, two copies; plugged in only to sign, in a session with no agent running; never in git or GitHub (decision (f); §10 Q7) | the owner | `scripts/updater-sign.sh` (§6) |
 | Agents' GitHub token | a fine-grained token for this repository without the Deployments permission, which approving a pending deployment needs [GH-PAT] (a classic token with `repo` can approve [GH-REV]); the owner's own credential never reaches an agent session | the owner | agents and build scripts on the owner's machine |
 | Updater public key | `plugins.updater.pubkey` in `tauri.conf.json` (the content, not a path [T-UPD]) | git | the GUI |
