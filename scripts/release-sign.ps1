@@ -54,7 +54,8 @@
 #   -Timestamp     LITEPACK_TIMESTAMP_URL        RFC 3161 server (default: Microsoft's, design section 1)
 #   -DryRun                                      print the signtool command, run nothing, write nothing
 #
-# Nothing here prints a secret, a token or the metadata file's content; the metadata file is only named.
+# Nothing here prints a secret, a token or the metadata file's content; the metadata file is only named, and the
+# metadata block the Artifact Signing dlib echoes is dropped from signtool's output (release-sign-output.ps1).
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('azure', 'test', '')][string]$Backend = '',
@@ -78,6 +79,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'release-sign-output.ps1')
 
 # A parameter that was passed, even as an empty string, wins over its variable.
 function Pick([string]$pname, [string]$value, [string]$envName, [string]$default = '') {
@@ -340,9 +343,9 @@ foreach ($t in $todo) {
     Write-Host "release-sign: signing $($t.Name) ($($t.Hash), $($t.Kind)) with the $Backend backend"
     $ok = $false
     foreach ($try in 1..3) {
-        & $exe @argv
-        if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-        Write-Host "release-sign: signtool failed ($LASTEXITCODE) on $($t.Name), try $try of 3"
+        $rc = Invoke-FilteredSignTool $exe $argv
+        if ($rc -eq 0) { $ok = $true; break }
+        Write-Host "release-sign: signtool failed ($rc) on $($t.Name), try $try of 3"
         if ($try -lt 3) {
             Start-Sleep -Seconds (5 * $try * $try)
             [System.IO.File]::WriteAllBytes($work, $t.Bytes)   # a failed try must leave the pre-sign bytes

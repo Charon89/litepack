@@ -14,6 +14,7 @@ Nothing is run. Downloads carry a generic User-Agent. The standard library only.
 """
 
 import hashlib
+import os
 import sys
 import tempfile
 import urllib.request
@@ -38,10 +39,21 @@ def nuget_url(pkg, version):
     return f"https://api.nuget.org/v3-flatcontainer/{p}/{version}/{p}.{version}.nupkg"
 
 
+# The largest package read (the SDK build tools are the biggest, well below this); a longer answer fails.
+MAX_BYTES = 1024 * 1024 * 1024
+
+
+def read_bounded(stream, what, limit=MAX_BYTES):
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise SystemExit(f"e7-fetch-tools: {what}: more than {limit} bytes")
+    return data
+
+
 def download(url):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=300) as r:
-        return r.read()
+        return read_bounded(r, url)
 
 
 def check(data, what, sha256, sha1=None):
@@ -63,6 +75,8 @@ def extract(zbytes, prefix, dest, strip=True):
         name = info.filename
         if info.is_dir() or not name.startswith(prefix):
             continue
+        if "\\" in name or ":" in name:
+            raise SystemExit(f"e7-fetch-tools: unsafe member {name}")
         rel = PurePosixPath(name[len(prefix):])
         if rel.is_absolute() or ".." in rel.parts or not rel.parts:
             raise SystemExit(f"e7-fetch-tools: unsafe member {name}")
@@ -118,7 +132,9 @@ def self_test():
         b = io.BytesIO()
         with zipfile.ZipFile(b, "w") as z:
             for n, d in members.items():
-                z.writestr(n, d)
+                info = zipfile.ZipInfo("x")
+                info.filename = n  # not through the constructor, which turns os.sep into '/'
+                z.writestr(info, d)
         return b.getvalue()
 
     ok("nuget url is lower case", nuget_url("A.B", "1.0") == "https://api.nuget.org/v3-flatcontainer/a.b/1.0/a.b.1.0.nupkg")
@@ -133,6 +149,20 @@ def self_test():
             ok("a traversing member is refused", False)
         except SystemExit:
             ok("a traversing member is refused", True)
+        # Python's zip reader turns os.sep into '/' itself, so a backslash reaches the check only where os.sep is '/'.
+        bad_names = ("bin/x64/C:evil.dll", "bin/x64/s:ream") + (("bin/x64/a\\b.dll",) if os.sep == "/" else ())
+        for bad in bad_names:
+            try:
+                extract(zipped({bad: b"x"}), "bin/x64/", t / "f")
+                ok(f"a member named {bad!r} is refused", False)
+            except SystemExit:
+                ok(f"a member named {bad!r} is refused", True)
+        ok("a read at the limit passes", read_bounded(io.BytesIO(b"abcd"), "x", 4) == b"abcd")
+        try:
+            read_bounded(io.BytesIO(b"abcde"), "x", 4)
+            ok("a read above the limit is refused", False)
+        except SystemExit:
+            ok("a read above the limit is refused", True)
         try:
             check(b"abc", "x", "0" * 64)
             ok("a wrong SHA-256 is refused", False)

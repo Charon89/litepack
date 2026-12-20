@@ -616,12 +616,18 @@ created after 2026-07-15 have a subject with owner and repository IDs), logs in 
 only), writes `metadata.json` under `RUNNER_TEMP` (never printed or uploaded), signs the six PEs of each architecture
 through `scripts/release-sign.ps1 -Backend azure` against `unsigned.sha256`, and bundles with `signCommand` (written
 into the overlay by `scripts/e7-nsis-overlay.py --sign-script`) pointing at the same script, the bundle window open
-on makensis's output folder for that command only. `--no-binary-patching` stays. It uploads `signed-x64` and
+on the private `TEMP` folder of that one command (which must be empty after each bundle, and is then removed).
+The Artifact Signing dlib echoes the metadata file's keys and values on every signature; `release-sign.ps1` drops that
+block from signtool's output (`scripts/release-sign-output.ps1`), each bundle step fails if its log names one of the
+three keys, and a step before the uploads checks every text file the job uploads, by key name only. The Azure session
+is cleared right after the bundle step (`az account clear`). `--no-binary-patching` stays. It uploads `signed-x64` and
 `signed-arm64` (the signed PEs, `shipped.sha256` with their six hashes, and `signed.sha256` with everything the job
 signed) and the installers.
 
 **The checks in `assemble`.** The zips are made from the signed PEs; `scripts/e7-verify-signatures.py` runs over every
-asset with the expected common name of `scripts/release-identity.env` (`REHEARSAL_CN` in a rehearsal). The test
+asset against the identity file of the mode (`scripts/signing-identity-rehearsal.json` in a rehearsal;
+`REHEARSAL_CN` and `PRODUCTION_CN` in `scripts/release-identity.env` are only the owner-approved record, nothing reads
+them). The test
 chain's root is not trusted: `scripts/e7-test-root.py` reads it from a signed file's own certificate table, prints its
 SHA-256, and `assemble` imports it into the runner's machine root store only if that SHA-256 equals
 `REHEARSAL_TEST_ROOT_SHA256` in `release-identity.env`. While that value is empty the step prints the SHA-256 and
