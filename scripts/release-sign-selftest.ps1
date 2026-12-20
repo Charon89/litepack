@@ -227,4 +227,20 @@ Assert ($r.Rc -ne 0 -and $r.Out -match "expected 'Someone Else'") 'verifier fail
 $r = Verifier $good $signedList "CN=LitePack Test, O=Nobody, C=ZZ"
 Assert ($r.Rc -eq 0) 'verifier takes the CN of a full DN'
 
+# An untrusted root: a second throwaway certificate, in the user's store only (never exported, never trusted).
+$cert2 = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=LitePack Untrusted' -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddDays(2)
+if ($env:GITHUB_ENV) { "LITEPACK_TEST_THUMB2=$($cert2.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+$x = MakePe 'untrusted' $in
+& $signtool sign /sha1 $cert2.Thumbprint /fd SHA256 /tr $tsa /td SHA256 $x 2>&1 | Out-Host
+Assert ($LASTEXITCODE -eq 0) 'signtool signs a PE with an untrusted certificate'
+$r = Verify $x -Show
+Assert ($r.Rc -ne 0) 'signtool verify /pa fails on an untrusted root'
+$untrustedList = Join-Path $Work 'signed-with-untrusted.sha256'
+Copy-Item -LiteralPath $signedList -Destination $untrustedList
+[System.IO.File]::AppendAllText($untrustedList, "$(Sha $x) *untrusted.exe`n", [System.Text.Encoding]::ASCII)
+$untrustedDir = Join-Path $Work 'assets-untrusted'
+Zip $untrustedDir $zipName @($a, $x)
+$r = Verifier $untrustedDir $untrustedList $subject
+Assert ($r.Rc -ne 0 -and $r.Out -match 'untrusted\.exe') 'verifier fails on a PE whose root is not trusted'
+
 Write-Host "release-sign self-test: $script:count checks passed"

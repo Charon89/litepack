@@ -221,48 +221,56 @@ def main(argv):
 
 # Recorded `signtool verify /pa /v /tw` outputs (Windows SDK 10.0.26100; the wording is pinned from the CI run of
 # the self-test job, which prints the real output of every case).
-GOOD = """Verifying: C:\\w\\a.exe
+GOOD = """Verifying: D:\\a\\_temp\\signing\\in\\alpha.exe
 
 Signature Index: 0 (Primary Signature)
-Hash of file (sha256): 4C5E2A0D3B8F1E6A7C9D0B1A2E3F40516273849A0B1C2D3E4F5061728394A5B6
+Hash of file (sha256): 1D717DC656B4347B62AC5D444889A8F50CE556CD3D31550089B71C10E0726B4F
 
 Signing Certificate Chain:
     Issued to: LitePack Test
     Issued by: LitePack Test
-    Expires:   Sat Dec 20 12:00:00 2027
-    SHA1 hash: 0123456789ABCDEF0123456789ABCDEF01234567
+    Expires:   Tue Dec 22 05:21:12 2026
+    SHA1 hash: 424FF9EFA7FE771B948425D10908EC1ADFCD6375
 
-The signature is timestamped: Sat Dec 20 12:30:00 2026
+The signature is timestamped: Sun Dec 20 05:21:25 2026
 Timestamp Verified by:
     Issued to: Microsoft Identity Verification Root Certificate Authority 2020
     Issued by: Microsoft Identity Verification Root Certificate Authority 2020
+    Expires:   Sun Apr 16 18:44:40 2045
+    SHA1 hash: F40042E2E5F7E8EF8189FED15519AECE42C3BFA2
 
-        Issued to: Microsoft Public RSA Time Stamping Authority
+        Issued to: Microsoft Public RSA Timestamping CA 2020
         Issued by: Microsoft Identity Verification Root Certificate Authority 2020
 
-Successfully verified: C:\\w\\a.exe
+            Issued to: Microsoft Public RSA Time Stamping Authority
+            Issued by: Microsoft Public RSA Timestamping CA 2020
 
-Number of signatures successfully Verified: 1
+Successfully verified: D:\\a\\_temp\\signing\\in\\alpha.exe
+
+Number of files successfully Verified: 1
 Number of warnings: 0
 Number of errors: 0
 """
-NO_TIMESTAMP = """Verifying: C:\\w\\a.exe
+NO_TIMESTAMP = """Verifying: D:\\a\\_temp\\signing\\in\\nostamp.exe
 
 Signature Index: 0 (Primary Signature)
-Hash of file (sha256): 4C5E2A0D3B8F1E6A7C9D0B1A2E3F40516273849A0B1C2D3E4F5061728394A5B6
+Hash of file (sha256): 294FE0DAB470E4A7E0445084F683B72D8AF47C5FD6351E19E28278EA92384A31
 
 Signing Certificate Chain:
     Issued to: LitePack Test
     Issued by: LitePack Test
-    Expires:   Sat Dec 20 12:00:00 2027
-    SHA1 hash: 0123456789ABCDEF0123456789ABCDEF01234567
+    Expires:   Tue Dec 22 05:21:12 2026
+    SHA1 hash: 424FF9EFA7FE771B948425D10908EC1ADFCD6375
 
-SignTool Warning: File is not timestamped.
+File is not timestamped.
 
-Successfully verified: C:\\w\\a.exe
+Successfully verified: D:\\a\\_temp\\signing\\in\\nostamp.exe
 
+Number of files successfully Verified: 1
 Number of warnings: 1
 Number of errors: 0
+
+SignTool Warning: File is not timestamped: D:\\a\\_temp\\signing\\in\\nostamp.exe
 """
 UNTRUSTED = """Verifying: C:\\w\\a.exe
 

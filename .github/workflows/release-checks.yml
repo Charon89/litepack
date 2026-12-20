@@ -244,6 +244,8 @@ jobs:
           $t = $env:LITEPACK_TEST_THUMB
           if (-not $t) { Write-Host 'no certificate was created'; exit 0 }
           foreach ($s in 'Root', 'TrustedPublisher') { certutil -delstore $s $t | Out-Null }
-          Remove-Item -LiteralPath "Cert:\CurrentUser\My\$t" -ErrorAction SilentlyContinue
-          Write-Host "removed the certificate $t from Root, TrustedPublisher and My"
+          foreach ($c in $t, $env:LITEPACK_TEST_THUMB2) {
+            if ($c) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$c" -ErrorAction SilentlyContinue }
+          }
+          Write-Host "removed the certificates $t and $env:LITEPACK_TEST_THUMB2 from Root, TrustedPublisher and My"
           exit 0
