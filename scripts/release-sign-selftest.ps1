@@ -18,7 +18,10 @@ $subject = 'CN=LitePack Test'
 $tsa = 'http://timestamp.acs.microsoft.com'
 $script:count = 0
 
-function Assert([bool]$cond, [string]$what) {
+# Advanced functions: a surplus positional argument (e.g. from a broken quote) throws instead of being dropped.
+function Assert {
+    [CmdletBinding()]
+    param([Parameter(Mandatory, Position = 0)][bool]$cond, [Parameter(Mandatory, Position = 1)][string]$what)
     if (-not $cond) { throw "FAILED: $what" }
     $script:count++
     Write-Host "ok   $what"
@@ -192,7 +195,9 @@ $installer = Join-Path $bundle 'LitePack_0.0.0_x64-setup.exe'
 $bledger = Join-Path $Work 'bundle-ledger.tsv'
 $winEnv = Merge $envFull @{ LITEPACK_SIGN_LEDGER = $bledger; LITEPACK_BUNDLE_WINDOW = $bundle; LITEPACK_BUNDLE_INSTALLER = $installer }
 function PlacePe([string]$name, [string]$to) { Copy-Item -LiteralPath (MakePe $name (Join-Path $Work 'src')) -Destination $to -Force }
-function Refused([string]$what, [string[]]$argv, [hashtable]$envv, [string]$text, [string]$file) {
+function Refused {
+    [CmdletBinding()]
+    param([Parameter(Mandatory, Position = 0)][string]$what, [Parameter(Mandatory, Position = 1)][string[]]$argv, [Parameter(Mandatory, Position = 2)][hashtable]$envv, [Parameter(Mandatory, Position = 3)][string]$text, [Parameter(Position = 4)][string]$file)
     $h = if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) { Sha $file } else { $null }
     $rc = Sign $argv $envv
     Assert ($rc -ne 0 -and $script:last -match $text) $what
@@ -244,7 +249,7 @@ Assert (-not (Test-Path -LiteralPath $bledger)) 'a dry run writes no ledger'
 Assert ((Sign @($installer) $winEnv) -eq 0) 'window open: the installer at its exact path is signed'
 Assert ((Sha $installer) -ne $hi -and ([System.IO.File]::ReadAllLines($signedList) -contains "$(Sha $installer) *$(Split-Path -Leaf $installer)")) 'the installer is on signed.sha256'
 $bl = [System.IO.File]::ReadAllLines($bledger)
-Assert ($bl.Count -eq 2 -and $bl[0] -like "intent-installer`t$hi`t*" -and $bl[1] -like "installer`t$hi`t$(Sha $installer)`t*") 'the window ledger holds the installer's intent, then its pre-hash and post-hash'
+Assert ($bl.Count -eq 2 -and $bl[0] -like "intent-installer`t$hi`t*" -and $bl[1] -like "installer`t$hi`t$(Sha $installer)`t*") 'the window ledger holds the installer''s intent, then its pre-hash and post-hash'
 Assert ((Verify $installer).Rc -eq 0) 'signtool verify /pa passes on the installer'
 PlacePe 'installerB' $installer
 $hi2 = Sha $installer
@@ -363,5 +368,8 @@ Zip $untrustedDir $zipName @($a, $x)
 $r = Verifier $untrustedDir $untrustedList $subject
 Assert ($r.Rc -ne 0 -and $r.Out -match 'untrusted\.exe') 'verifier fails on a PE whose root is not trusted'
 
+# A block swallowed by a syntax slip must fail the job: the number of checks is a constant.
+$expected = 95
+if ($script:count -ne $expected) { throw "FAILED: $script:count checks ran, $expected expected" }
 Write-Host "release-sign self-test: $script:count checks passed"
 exit 0
