@@ -124,7 +124,10 @@ def self_test():
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
 
-        def layout(conf=None, version="0.0.1", skip=None):
+        # The repository's own workspace version (the overlay names shell/<it>/), so a version bump needs no edit here.
+        real_version = next(d.split("/")[1] for d in base["bundle"]["resources"].values() if d.startswith("shell/"))
+
+        def layout(conf=None, version=real_version, skip=None):
             repo = t / f"repo{len(list(t.iterdir()))}"
             gui = repo / "crates/lpk-gui"
             gui.mkdir(parents=True)
@@ -173,8 +176,8 @@ def self_test():
         repo, bin_dir = layout()
         (repo / "LICENSE-MIT").unlink()
         fails("a missing licence", "arm64", bin_dir, repo, contains="missing source")
-        repo, bin_dir = layout(version="0.0.2")
-        fails("a shell folder of another version", "x64", bin_dir, repo, contains="workspace version is 0.0.2")
+        repo, bin_dir = layout(version="9.9.9")
+        fails("a shell folder of another version", "x64", bin_dir, repo, contains="workspace version is 9.9.9")
         extra = json.loads(json.dumps(base))
         extra["bundle"]["resources"]["../../README.md"] = "README.md"
         repo, bin_dir = layout(conf=extra)
