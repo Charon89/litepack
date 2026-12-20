@@ -895,7 +895,13 @@ jobs:
             --allow-file modern-wizard.bmp \
             --version "$VERSION" --signtool "$T/tools/signtool/signtool.exe" --sevenzip "$SZ"
       # Also prints 7-Zip's full listing of each installer, so the classes can be read against it.
-      - name: Every PE inside the artefacts, classified
+      # Unsigned mode only (run 50610876193): e7-artefacts.py pes compares the NSIS plugin DLLs with the installation's
+      # unsigned bytes and the uninstaller's headers with the installer's stub, which signing changes. In signing mode
+      # the signer's ledger reconcile (every plugin DLL and the uninstaller came from a listed or checked input) and
+      # the verifier (every PE of every asset signed, on the list, pinned identity) cover those files; the shipped
+      # PEs' machine and .dep-v0 are not re-checked on signed bytes here. Proper signed-mode classes: a follow-up.
+      - name: Every PE inside the artefacts, classified (unsigned mode)
+        if: env.SIGN != '1'
         run: |
           if [ "$SIGN" = 1 ]; then u=signed; l=shipped.sha256; else u=unsigned; l=unsigned.sha256; fi
           python -I scripts/e7-artefacts.py pes "$T/assets" --version "$VERSION" --unsigned-x64 "$T/$u-x64" \
