@@ -175,7 +175,8 @@ in `data\`. The allow-list names them one at a time (R313, from the first full d
 - The shell's display-string cache (MuiCache): the `Shell\MuiCache` key with
   `lpk-gui.exe`'s `ApplicationCompany` and `FriendlyAppName`, only under the run folder's path (`diff --run-folder`,
   which the job passes; by default `RUNNER_TEMP\portable-run\LitePack`), and `LangID`.
-- Explorer's UserAssist session counter and its Windows Terminal entry, which change on the runner on their own.
+- Explorer's UserAssist session counter and its Windows Terminal entry, which change on the runner on their own, and
+  its usage record of the GUI keyed by the GUI's AppUserModelID, `org.litepack.gui` (R415; added or changed only).
 - The WebView2 runtime's per-user records: the subtrees `HKCU\Software\Microsoft\EdgeWebView` and
   `HKCU\Software\Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` (the runtime's GUID), and
   nothing wider.
