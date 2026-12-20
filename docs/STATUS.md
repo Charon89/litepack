@@ -3,9 +3,13 @@
 Hand-off between sessions and machines (D-13). Read this first; update it whenever work stops mid-task;
 delete an entry when its branch is merged. `docs/PLAN.md` stays the source of truth for what is done.
 
-Last updated: 2026-11-15, about 21:46 UTC (16:46 local). **Session of 2026-11-05 (into 2026-11-15).**
-- **In flight (the owner's go, 07:35 local on 2026-11-08):** nothing. Merged on 2026-11-15: E7-7 (D-164, #169), three parked Phase 1 items (D-165, #170), the About box (D-166, #173), E7-2 part 1 (D-168, #172), five parked follow-ups (D-169, #174), E7-2 parts 1c (D-171, #175), 1d (D-172, #176) and 1e (D-173, #177, `5007fba`), so E7-2's part 1 is complete; the owner approved the privacy page's R364 wording (D-170). Before that: E7-6 (D-161, #167), the follow-ups R213 and R287 (D-162, #166) and E7-5 part 1 (D-163, #168). Ledger: `ledger-2026-11-08-wave2.md` in the hand-off folder.
+Last updated: 2026-12-20, about 06:45 UTC (01:45 local). **Session of 2026-12-20** (the owner asleep; work continues overnight with his go). Briefs, reviews and the signing setup's identifiers are in `target/acceptance/handoff-2026-12-20/` on Megatron.
+- **Merged:** #178, the December RustSec advisories and the fuzz symbolizer step (D-175, `ee4cae8`). E8-1 is done (D-174).
+- **Signing (D-176):** the owner's existing Artifact Signing validation is LitePack's identity; `litepack-test` profile, the two Entra apps and the `release`/`rehearsal` environments with secrets exist. Federated credentials and roles come from the subject a rehearsal run prints; `release`'s only after E7-3's hardening is reviewed.
+- **In flight:** #179 E9-5 part 1 (the user guide and help links; reviewed, approved), #180 the panic cleanup (supersedes #57/#59; approved), #182 the duplicate `update.failed` string (the updater's message was lost), #181 E7-3 part 1 (the signer and verifier; hardened after a security review, re-check running), `task/e7-3b` E7-3 part 2a (the rehearsal signing wiring, stacked on #181; its first dispatch prints the OIDC subject). Each merges once its CI is green on a head that contains main.
+- **The weekly speed run** refused every scheduled week since W46 (injected input; once CPU 27%); no build was measured.
 
+Previous session (2026-11-05 into 2026-11-15): nothing was in flight at its end; its notes follow.
 **The night of 2026-11-07/08 (owner-approved):**
 - **Merged:** the README front page (D-156, #163), three hardening follow-ups (D-157, #164), the weekly script's worker step (D-158, #165) and E7-8 part 1 (D-159, #162).
   - E7-8 is done (D-171): part 2's notices finder landed with E7-2 part 1c; the check of `nsis_tauri_utils`' crates (R272, D-163) and the pin scripts' download limit (R287, D-162) landed earlier.
