@@ -2,7 +2,7 @@
 //! keeps its settings and whether it is portable, links to the project's pages, and the removal
 //! of the worker's AppContainer profile.
 //!
-//! - The page names a link by [`Link`], never by address: an unknown name does not deserialise,
+//! - The page names a link by [`Link`] (the dialogs' help pages too, E9-5), never by address: an unknown name does not deserialise,
 //!   so the page cannot open anything but [`Link::url`]'s fixed `https:` pages (and
 //!   `lpk_gui_sys::open_web_uri` refuses anything that is not `https:` besides).
 //! - The removal runs only while no operation does, and no operation begins until it has ended
@@ -14,6 +14,7 @@ use std::path::Path;
 use lpk_api::ProfileRemoval;
 use serde::{Deserialize, Serialize};
 
+use crate::help::HelpPage;
 use crate::ops::Ops;
 use crate::paths::Dirs;
 
@@ -40,6 +41,8 @@ pub enum Link {
     Notices,
     /// The source repository.
     Repository,
+    /// A dialog's page of the user guide (`{"help": "create"}`; [`HelpPage`], a closed set).
+    Help(HelpPage),
 }
 
 impl Link {
@@ -60,6 +63,7 @@ impl Link {
             Link::Security => "https://charon89.github.io/litepack/security.html",
             Link::Notices => "https://charon89.github.io/litepack/notices.html",
             Link::Repository => REPOSITORY_URL,
+            Link::Help(page) => page.url(),
         }
     }
 }

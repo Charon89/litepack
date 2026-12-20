@@ -6,6 +6,7 @@
 // textContent only (Trusted Types); every string is in strings/en.json.
 
 import { announce, setPhase, trapTab } from "./a11y.js";
+import { dialogHead } from "./help.js";
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -26,6 +27,8 @@ export function createMaintainer(env) {
   const { core, t, nextOp, session, archive, showError, adopt, verbs } = env;
   const count = (n) => Number(n).toLocaleString();
   let dialog = null;
+  // The guide page of the dialog being shown (help.js): each entry sets it before its first phase.
+  let helpPage = "test";
   // One live region for the dialog: it stays in the dialog for good (phase() replaces the other
   // children) and is set, a moment after each render, to the phase's first line, so a result is announced (the phase's own nodes are replaced).
   let live = null;
@@ -71,6 +74,7 @@ export function createMaintainer(env) {
   function phase(title, body, buttons) {
     const d = ensureDialog();
     const footer = el("div", { class: "wizard-buttons" });
+    d.dataset.help = helpPage;
     onEscape = () => {};
     let first = null;
     for (const [label, handler, role, disabled] of buttons) {
@@ -85,7 +89,7 @@ export function createMaintainer(env) {
         first = b;
       }
     }
-    setPhase(d, live, el("h2", { id: "maintain-title", text: title }), el("div", { class: "wizard-body", id: "maintain-body" }, ...body), footer);
+    setPhase(d, live, dialogHead(helpPage, "maintain-title", title), el("div", { class: "wizard-body", id: "maintain-body" }, ...body), footer);
     announce(d, live);
     if (!d.open) {
       opener = document.activeElement;
@@ -176,6 +180,7 @@ export function createMaintainer(env) {
     if (sid === null) {
       return;
     }
+    helpPage = "test";
     const title = t("test.title", { name: archive().name });
     let r;
     try {
@@ -195,6 +200,7 @@ export function createMaintainer(env) {
     if (sid === null) {
       return;
     }
+    helpPage = "check";
     const title = t("check.title", { name: archive().name });
     let r;
     try {
@@ -228,6 +234,7 @@ export function createMaintainer(env) {
 
   // "Repair to a copy": the folder is the archive's own unless the native picker chose another.
   async function repairDialog(sid, folder) {
+    helpPage = "check";
     const title = t("repair.title", { name: archive().name });
     const choose = async () => {
       const [g] = await core.invoke("pick", { purpose: "destination" });
@@ -248,6 +255,7 @@ export function createMaintainer(env) {
   }
 
   async function repairRun(sid, folder) {
+    helpPage = "check";
     const title = t("repair.title", { name: archive().name });
     let r;
     try {
@@ -300,6 +308,7 @@ export function createMaintainer(env) {
     if (sid === null) {
       return;
     }
+    helpPage = "history";
     const title = t("history.title", { name: archive().name });
     let h;
     try {
@@ -353,6 +362,7 @@ export function createMaintainer(env) {
   }
 
   async function rollback(sid, generation, latest) {
+    helpPage = "history";
     const title = t("history.title", { name: archive().name });
     const op = nextOp();
     // The confirmation is a native box Rust shows once the rollback may start (it queues behind a
@@ -390,6 +400,7 @@ export function createMaintainer(env) {
     if (sid === null) {
       return;
     }
+    helpPage = "update";
     const title = t("update.title", { name: archive().name });
     let plan;
     try {
@@ -444,6 +455,7 @@ export function createMaintainer(env) {
   }
 
   async function updateRun(sid, folder, state) {
+    helpPage = "update";
     const title = t("update.title", { name: archive().name });
     let r;
     try {
@@ -488,6 +500,7 @@ export function createMaintainer(env) {
     const results = el("ul", { class: "results" });
     let stopped = false;
     let currentOp = null;
+    helpPage = "test";
     const title = t("test.dialog");
     const show = (head, area, done) => {
       phase(title, [el("p", { text: head }), ...area, results], [
