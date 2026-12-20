@@ -20,7 +20,7 @@ whose `e_lfanew` points at `PE\\0\\0`, `is_pe`), the installer's own uninstaller
   certificate expires), and
 - carry a signing certificate whose full Subject DN equals the pinned one (compared as DNs, RDNs in order), whose
   Issuer equals the pinned issuing CA's DN and whose EKUs hold the pinned OID, both when pinned. Subject, Issuer and
-  EKUs come from Windows' own reading of the signature (`Get-AuthenticodeSignature`), not from signtool's text, which
+  EKUs come from Windows' own reading of the signature (`Get-AuthenticodeSignature` in PowerShell 7 or Windows PowerShell), not from signtool's text, which
   prints a common name only. The pins are `--identity` (a JSON file: scripts/signing-identity.json, whose empty
   issuer and eku are placeholders the controller fills after the first rehearsal; an empty one is printed as unpinned)
   and the flags. The subject has no placeholder: an empty one fails.
@@ -170,11 +170,12 @@ CERT_SCRIPT = (
 def cert_info(path):
     """{'Subject', 'Issuer', 'Eku': [OID]} of the file's signing certificate, read by Windows PowerShell's
     Get-AuthenticodeSignature (the file's path travels in the environment, never in the command)."""
-    ps = shutil.which("powershell") or shutil.which("pwsh")
+    ps = shutil.which("pwsh") or shutil.which("powershell")
     if not ps:
         raise Fail("no PowerShell to read the signing certificate with")
     env = dict(os.environ, LPK_VERIFY_FILE=str(path))
-    env.pop("PSModulePath", None)  # a parent pwsh 7's module path breaks Windows PowerShell's Security module
+    if Path(ps).stem.lower() == "powershell":
+        env.pop("PSModulePath", None)  # a parent pwsh 7's module path breaks Windows PowerShell's Security module
     r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", CERT_SCRIPT], capture_output=True, env=env)
     if r.returncode != 0:
         raise Fail(f"reading the certificate of {Path(path).name} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
