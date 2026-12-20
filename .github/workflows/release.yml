@@ -484,7 +484,7 @@ jobs:
             if [ "$SIGN" = 1 ]; then
               echo "$arch: the installer as written: $(ls -la "$setup")"
               find "$out" -iname 'uninstall.exe' -exec sha256sum {} \;
-              echo "$arch: signed.sha256 lines named uninstall.exe:"; grep -i 'uninstall.exe' "$T/signed-$arch/signed.sha256" || echo "(none)"
+              echo "$arch: signed.sha256 lines of the uninstaller (nst<hex>.tmp):"; grep -iE 'nst[0-9a-f]{4}\.tmp|uninstall' "$T/signed-$arch/signed.sha256" || echo "(none)"
             fi
           done
       # The NSIS installation the bundler used (tauri-bundler 2.10.4: %LOCALAPPDATA%\tauri\NSIS, as no

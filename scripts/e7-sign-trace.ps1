@@ -11,6 +11,15 @@ foreach ($f in $args) {
     }
     else { Write-Host "sign-trace: signer received '$f' (not a file)" }
 }
+# Diagnosis only: makensis hands the uninstaller over as %TEMP%\nst<4 hex>.tmp, outside any bundle window the signer
+# would open. For that one file the window is opened on its folder, so that the rehearsal shows a signed uninstaller
+# (the part 1 rework replaces this with an exact-path rule).
+foreach ($f in $args) {
+    if ((Test-Path -LiteralPath $f -PathType Leaf) -and ((Split-Path -Leaf $f) -match '^nst[0-9A-Fa-f]{4}\.tmp$')) {
+        $env:LITEPACK_BUNDLE_WINDOW = Split-Path -Parent (Resolve-Path -LiteralPath $f).ProviderPath
+        Write-Host "sign-trace: window opened on '$($env:LITEPACK_BUNDLE_WINDOW)' for $(Split-Path -Leaf $f)"
+    }
+}
 & (Join-Path $PSScriptRoot 'release-sign.ps1') @args
 $rc = $LASTEXITCODE
 foreach ($f in $args) {
