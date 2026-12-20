@@ -49,13 +49,17 @@
 #   -Python        LITEPACK_PYTHON               python for that check (default `python`, looked up on PATH)
 #   -SignTool      LITEPACK_SIGNTOOL             azure: required, checked on the tools list; test: default is the SDK's
 #   -Dlib          LITEPACK_SIGN_DLIB            azure: required, checked on the tools list
-#   -Metadata      LITEPACK_SIGN_METADATA        azure: the metadata.json (never printed)
+#   -Metadata      LITEPACK_SIGN_METADATA        azure: the metadata.json (never printed; its values are redacted from signtool's output)
+#   -PreSignDir    LITEPACK_PRESIGN_DIR          optional: an existing folder (never the bundle window) that receives a copy of every file
+#                                                just before it is signed, as <pre sha256>.<kind> (the credential-free job checks the
+#                                                uninstaller's copy against the installer's stub)
 #   -Thumbprint    LITEPACK_SIGN_THUMBPRINT      test: certificate in Cert:\CurrentUser\My
 #   -Timestamp     LITEPACK_TIMESTAMP_URL        RFC 3161 server (default: Microsoft's, design section 1)
 #   -DryRun                                      print the signtool command, run nothing, write nothing
 #
 # Nothing here prints a secret, a token or the metadata file's content; the metadata file is only named, and the
 # metadata block the Artifact Signing dlib echoes is dropped from signtool's output (release-sign-output.ps1).
+#requires -Version 7.2
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('azure', 'test', '')][string]$Backend = '',
@@ -73,6 +77,7 @@ param(
     [string]$Thumbprint = '',
     [string]$Dlib = '',
     [string]$Metadata = '',
+    [string]$PreSignDir = '',
     [switch]$DryRun,
     [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Files
 )
@@ -105,6 +110,7 @@ $Timestamp = Pick 'Timestamp' $Timestamp 'LITEPACK_TIMESTAMP_URL' 'http://timest
 $Thumbprint = Pick 'Thumbprint' $Thumbprint 'LITEPACK_SIGN_THUMBPRINT'
 $Dlib = Pick 'Dlib' $Dlib 'LITEPACK_SIGN_DLIB'
 $Metadata = Pick 'Metadata' $Metadata 'LITEPACK_SIGN_METADATA'
+$PreSignDir = Pick 'PreSignDir' $PreSignDir 'LITEPACK_PRESIGN_DIR'
 
 function Fail([string]$message) {
     [Console]::Error.WriteLine("release-sign: $message")
@@ -213,6 +219,7 @@ if ($Backend -eq 'azure') {
     $SignTool = AbsPath 'signtool' $SignTool
     $Dlib = AbsPath 'dlib' $Dlib
     $Metadata = AbsPath 'metadata' $Metadata
+    Initialize-Redaction $Metadata
     foreach ($p in @($SignTool, $Dlib)) {
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "no such tool file: $p" }
         if (-not $tools.Contains((Sha256Of $p))) { Fail "$p is not on the tools list (its SHA-256 is $(Sha256Of $p))" }
@@ -251,6 +258,13 @@ $window = $null
 if ($BundleDir) {
     $bd = AbsPath 'bundle window' $BundleDir
     if (Test-Path -LiteralPath $bd -PathType Container) { $window = $bd.TrimEnd('\', '/') }
+}
+if ($PreSignDir) {
+    $PreSignDir = (AbsPath 'pre-sign folder' $PreSignDir).TrimEnd('\', '/')
+    if (-not (Test-Path -LiteralPath $PreSignDir -PathType Container)) { Fail "the pre-sign folder '$PreSignDir' does not exist" }
+    if ($window -and ($PreSignDir -ieq $window -or $PreSignDir.StartsWith($window + '\', [System.StringComparison]::OrdinalIgnoreCase))) {
+        Fail 'the pre-sign folder must not be the bundle window or inside it'
+    }
 }
 $installerPath = $null
 $ledgerPath = $null
@@ -336,6 +350,12 @@ foreach ($t in $todo) {
     if ($DryRun) {
         Write-Host ("release-sign: dry run ($($t.Kind)): " + (@($exe) + $argv -join ' ').Replace($work, $t.Path))
         continue
+    }
+    if ($PreSignDir) {
+        $keep = Join-Path $PreSignDir "$($t.Hash).$($t.Kind)"
+        if (-not (Test-Path -LiteralPath $keep)) { [System.IO.File]::WriteAllBytes($keep, $t.Bytes) }
+        if ((Sha256Of $keep) -ne $t.Hash) { Fail "$($t.Name): the kept pre-sign copy does not have the listed hash" }
+        Write-Host "release-sign: kept the pre-sign copy of $($t.Name) as $($t.Hash).$($t.Kind)"
     }
     if ($ledgerPath) {
         [System.IO.File]::AppendAllText($ledgerPath, "intent-$($t.Kind)`t$($t.Hash)`t$('0' * 64)`t$($t.Path)`n", [System.Text.UTF8Encoding]::new($false))

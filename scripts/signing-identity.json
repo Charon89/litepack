@@ -1,6 +1,6 @@
 {
-  "_note": "PRODUCTION pins, part 2b. Nothing has been signed with the production profile yet, so the full subject DN, the issuer and the EKU are not known and are not invented here: they are pinned after the first production signing (the production CN alone, PRODUCTION_CN, is in scripts/release-identity.env). While a field is empty the verifier fails on it (the subject always; issuer and EKU unless --allow-unpinned is named). The rehearsal's pins are in scripts/signing-identity-rehearsal.json.",
+  "_note": "PRODUCTION pins, part 2b. Nothing has been signed with the production profile yet, so the full subject DN, the issuer and the EKUs are not known and are not invented here: they are pinned after the first production signing, from the certificate that assemble prints before it verifies (subject, issuer, every EKU). ekus is the CLOSED set the leaf must carry exactly: expected 1.3.6.1.5.5.7.3.3 (code signing), 1.3.6.1.4.1.311.97.1.0 (the Public Trust marker) and the profile's own 1.3.6.1.4.1.311.97.* OID (unique to the certificate profile, the same for every certificate of that profile; Microsoft Learn, Artifact Signing certificate management). 1.3.6.1.4.1.311.10.3.13 is deliberately not expected: Microsoft's documentation does not say Public Trust leaves carry it (only the Test profile was observed to). While a field is empty the verifier fails on it (the subject always; issuer and EKUs unless --allow-unpinned is named). The rehearsal's pins are in scripts/signing-identity-rehearsal.json.",
   "subject": "",
   "issuer": "",
-  "eku": ""
+  "ekus": []
 }
