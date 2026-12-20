@@ -51,6 +51,7 @@ nor 7-Zip nor PowerShell.
 """
 
 import argparse
+import collections
 import hashlib
 import importlib.util
 import json
@@ -90,10 +91,11 @@ MAGICS = (
     (b"\xfd7zXZ\x00", "xz"), (b"BZh", "bzip2"), (b"\x28\xb5\x2f\xfd", "zstd"), (b"MSWIM\x00\x00\x00", "wim"),
     (b"\x5d\x00\x00\x80\x00", "lzma"),
 )
-# The non-PE files an artefact may hold, compared by lower-case base name: the notices, the portable marker and the
+# The non-PE files an artefact may hold, compared by lower-case base name: the notices, the README, the portable marker and the
 # script 7-Zip shows inside an NSIS installer. Anything else that is not a PE fails as unclassified (closed
 # classification, as e7-artefacts.py's `classify` does for PEs); `--allow-file` adds names.
-KNOWN_FILES = frozenset({"third-party-notices", "license-apache", "license-mit", "portable", "[nsis].nsi"})
+KNOWN_FILES = frozenset({"third-party-notices", "license-apache", "license-mit", "portable", "readme.txt",
+                          "[nsis].nsi"})
 X86 = 0x14C
 
 
@@ -245,10 +247,11 @@ def archive_kind(path):
     # Not by magic at offset 0: a zip with junk in front or an SFX (its end record is found from the end), a tar.
     if zipfile.is_zipfile(path):
         return "zip (end record found, not at offset 0)"
+    # A tar that cannot be read is an error for the caller (OSError propagates), not "not a tar".
     try:
         if tarfile.is_tarfile(path):
             return "tar"
-    except (OSError, tarfile.TarError):
+    except tarfile.TarError:
         pass
     if art.is_pe(path):
         s = art.nsis_first_header(data)
@@ -279,6 +282,7 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
     seen_allowed = set()
     # (artefact name, member label, file, depth, is the artefact itself?)
     work_list = []
+    kinds = {a.name: a.kind for a in artefacts}
     for a in artefacts:
         work_list.append((a.name, a.name, a.path, 0, True))  # the installer is a PE too; a zip is not
         work_list += [(a.name, rel, f, 0, False) for rel, f in a.files]
@@ -287,7 +291,11 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
         label = aname if rel == aname else f"{aname}: {rel}"
         is_pe = art.is_pe(f)
         h = sha256_file(f)
-        nested = None if is_art else archive_kind(f)
+        try:
+            nested = None if is_art else archive_kind(f)
+        except OSError as e:
+            errors.append(f"{label} ({h}): read error while looking for an archive: {e}")
+            continue
         if nested and h not in allow:
             errors.append(f"{label} ({h}): a nested {nested} that is not on the allow-list (--allow-nested)")
             continue
@@ -295,6 +303,9 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
             errors.append(f"{label} ({h}): nested archives more than {MAX_DEPTH} levels deep")
             continue
         if not is_pe and not nested:
+            if is_art and kinds[aname] == "installer":
+                errors.append(f"{label} ({h}): an installer that is not a PE")
+                continue
             if is_art or rel.replace("\\", "/").rsplit(": ", 1)[-1].rsplit("/", 1)[-1].lower() in known:
                 continue
             errors.append(f"{label} ({h}): not a PE and not a known data file (closed classification; --allow-file)")
@@ -418,15 +429,15 @@ def reconcile(ledgers, inputs, signed, assets, uninstallers):
         elif arch not in uninstallers:
             errors.append(f"no --uninstaller {arch}=<sha256> (the uninstaller inside that installer) is given")
     for label, entries in sorted(ledgers.items()):
-        intents = [(e[0][len("intent-"):], e[1], e[3]) for e in entries if e[0].startswith("intent-")]
-        results = [(e[0], e[1], e[3]) for e in entries if not e[0].startswith("intent-")]
-        for it in intents:
-            if it not in results:
-                errors.append(f"ledger {label}: {it[2]} ({it[0]}) has an intent line but no signature: a failed or "
-                              f"interrupted signature")
-        for r in results:
-            if r not in intents:
-                errors.append(f"ledger {label}: {r[2]} ({r[0]}) was signed with no intent line before it")
+        intents = collections.Counter((e[0][len("intent-"):], e[1], e[3]) for e in entries if e[0].startswith("intent-"))
+        results = collections.Counter((e[0], e[1], e[3]) for e in entries if not e[0].startswith("intent-"))
+        # By count, not membership: a failed attempt (an intent, no result) and a re-run (intent and result) leave
+        # two intents against one result.
+        for it, n in sorted((intents - results).items()):
+            errors.append(f"ledger {label}: {it[2]} ({it[0]}) has {n} intent line(s) with no signature: a failed or "
+                          f"interrupted signature")
+        for r, n in sorted((results - intents).items()):
+            errors.append(f"ledger {label}: {r[2]} ({r[0]}) was signed {n} time(s) with no intent line before it")
         entries = [e for e in entries if not e[0].startswith("intent-")]
         arch = label in ("x64", "arm64")
         count = {k: sum(1 for e in entries if e[0] == k) for k in ("installer", "uninstaller")}
@@ -684,7 +695,8 @@ def self_test():
             count[0] += 1
             return check(make(label, members), signed, identity, verify, certinfo, d / f"w{count[0]}", allow, **kw)
 
-        full = {"LitePack/a.exe": files["a.exe"], "LitePack/b.exe": files["b.exe"], "LitePack/THIRD-PARTY-NOTICES": b"hi"}
+        full = {"LitePack/a.exe": files["a.exe"], "LitePack/b.exe": files["b.exe"], "LitePack/THIRD-PARTY-NOTICES": b"hi",
+                "LitePack/README.txt": b"hi"}
         signed = {hashes["a.exe"], hashes["b.exe"]}
         lines, errors = run("good", full, signed)
         ok("check: signed PEs pass, a known data file is not a PE", errors == [] and lines[-1] == "2 PEs and packages checked")
@@ -782,6 +794,33 @@ def self_test():
         lines, errors = run("nested-uninst", {**full, "LitePack/uninstall.exe": fake_nsis(True)}, signed)
         ok("check: an NSIS uninstaller is a PE, not a nested installer", not any("a nested" in e for e in errors))
 
+        # The data files make-zips.py puts in its zips, taken from its own definitions so the two cannot drift.
+        mz = _load("make_zips", "make-zips.py")
+        for sub_name in ("bin", "repo"):
+            (d / sub_name).mkdir()
+        for n in (mz.GUI,) + mz.CLI_EXES:
+            (d / "bin" / n).write_bytes(b"x")
+        for n in mz.REPO_FILES:
+            (d / "repo" / n).write_bytes(b"x")
+        portable, cli = mz.contents(d / "bin", d / "repo")
+        data_names = sorted({n for n in {**portable, **cli} if not n.endswith(".exe")})
+        ok("make-zips: the README is among the data files checked", mz.README in data_names)
+        lines, errors = run("makezips", {"LitePack/a.exe": files["a.exe"], **{f"LitePack/{n}": b"data" for n in data_names}}, signed)
+        ok("check: every non-PE member make-zips.py writes is a known file (" + ", ".join(data_names) + ")",
+           errors == [] and data_names != [])
+        # A tar that cannot be read is an error, not "not a tar".
+        import unittest.mock as um
+        with um.patch.object(tarfile, "is_tarfile", side_effect=OSError("disk error")):
+            lines, errors = run("tarerr", {**full, "LitePack/x.bin": b"data"}, signed)
+        ok("check: a read error on a member is reported", any("x.bin" in e and "read error" in e for e in errors))
+        # An artefact of kind installer that is not a PE fails.
+        zi = d / "notpe-setup.zip"
+        with zipfile.ZipFile(zi, "w") as zf:
+            zf.writestr("LitePack/a.exe", files["a.exe"])
+        inst = art.unpack(zi, "x64", "installer", d / "u" / "notpe", through_7z=False)
+        lines, errors = check([inst], signed, ident, verify, certinfo, d / "wnotpe")
+        ok("check: an installer artefact that is not a PE fails", any("an installer that is not a PE" in e for e in errors))
+
         # The uninstaller question and the ledger.
         ok("uninstaller: a fake x86 NSIS uninstaller passes", uninstaller_problems(fake_nsis(True)) == [])
         ok("uninstaller: an installer (no flag) fails", any("FH_FLAGS_UNINSTALL" in x for x in uninstaller_problems(fake_nsis(False))))
@@ -826,11 +865,14 @@ def self_test():
         ok("reconcile: --uninstaller is mandatory for each architecture",
            any("no --uninstaller arm64" in e for e in reconcile(led, inputs, sg, assets, {"x64": H("c")})))
         no_result = {**led, "listed": led["listed"][:1]}
-        ok("reconcile: an intent without its signature fails", any("intent line but no signature" in e
+        ok("reconcile: an intent without its signature fails", any("no signature" in e
            for e in reconcile(no_result, inputs, sg - {H("a")}, assets, un)))
         no_intent = {**led, "listed": led["listed"][1:]}
         ok("reconcile: a signature without its intent fails", any("no intent line" in e
            for e in reconcile(no_intent, inputs, sg, assets, un)))
+        twice = {**led, "listed": [led["listed"][0]] + led["listed"]}
+        ok("reconcile: a failed attempt plus a re-run (two intents, one result) fails",
+           any("2 intent line" in e or "1 intent line" in e for e in reconcile(twice, inputs, sg, assets, un)))
         two_inst = {**led, "x64": led["x64"] + with_intents([("installer", H("7"), H("9"), "k.exe")])}
         ok("reconcile: a second installer in a window fails",
            any("2 installer" in e for e in reconcile(two_inst, inputs, sg | {H("9")}, assets, un)))
