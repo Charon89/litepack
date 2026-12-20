@@ -553,7 +553,7 @@ makensis temporary file. While a window is open the signer accepts exactly two m
 installer only at the exact path in `LITEPACK_BUNDLE_INSTALLER`, and one uninstaller directly in the window folder that
 `e7-verify-signatures.py uninstaller-check` accepts (an x86 PE with NSIS's first header carrying `FH_FLAGS_UNINSTALL`, checked on the private copy that is then signed;
 with `-NsisStub`, whose SHA-256 must be on the tools list, `e7-artefacts.py`'s `uninstaller_check` against the stub). Refused in the window: a `..` segment, a
-`\\?\` prefix, a `:` in the leaf name (a stream), a reparse point (file or folder), a hard-link count above 1, a
+`\\?\` or `\\.\` device prefix (also with `/`; the same for every setting path), a `:` in the leaf name (a stream), a reparse point (file or folder), a hard-link count above 1, a
 second installer or uninstaller. The window variables are set only in the bundle step's own `env:`, never through
 `GITHUB_ENV`, and every window has its own fresh ledger file. The signer appends an `intent-<kind>` line (pre-hash, zero post-hash, path) to the ledger before signtool runs and counts intents for "at most once", so a failed signature still uses its slot; the result line follows the signature.
 
@@ -567,8 +567,8 @@ differs from the pin when pinned. Subject, Issuer and EKUs come from `Get-Authen
 a common name). `scripts/signing-identity.json` holds placeholders: the subject must be committed (the legal name as the
 certificate shows it), the issuer and EKU OID are filled after the first rehearsal. All three pins are mandatory;
 `--allow-unpinned` (the rehearsal's first run only) relaxes the issuer and EKU, never the subject. Exactly one signature
-block and a `Hash of file (sha256):` line are always required. Every non-PE member must be a known data file (the
-notices, `portable`, `[NSIS].nsi`) or named with `--allow-file`; anything else fails (closed classification). Nested
+block and a `Hash of file (sha256):` line are always required. An artefact of kind installer that is not a PE fails; a tar that cannot be read is an error; the ledger's intents and results are paired by count (a failed attempt plus a re-run is reported). Every non-PE member must be a known data file (the
+notices, `README.txt`, `portable`, `[NSIS].nsi`; the self-test builds the list from `make-zips.py`) or named with `--allow-file`; anything else fails (closed classification). Nested
 archives are found by magic, by `zipfile.is_zipfile` and `tarfile.is_tarfile` (junk in front, SFX), bzip2, zstd, wim,
 lzma, xz and ISO as well. Any member
 that is an archive or installer (zip, msix/appx, 7z, cab, OLE/msi, rar, gzip, xz, an NSIS installer that is not an

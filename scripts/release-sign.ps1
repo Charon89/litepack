@@ -119,8 +119,8 @@ function Sha256Of([string]$path) {
 
 # A setting that is a path must be absolute; it is printed once resolved.
 function AbsPath([string]$what, [string]$path) {
-    if (-not [System.IO.Path]::IsPathFullyQualified($path) -or $path.StartsWith('\\?\') -or $path -match '(^|[\\/])\.\.([\\/]|$)') {
-        Fail "$what must be a fully qualified path (drive and root, not `\dir\f` or `C:f`) without '..' or a \\?\ prefix, got '$path'"
+    if (-not [System.IO.Path]::IsPathFullyQualified($path) -or $path -match '^[\\/]{2}[?.][\\/]' -or $path -match '(^|[\\/])\.\.([\\/]|$)') {
+        Fail "$what must be a fully qualified path (drive and root, not `\dir\f` or `C:f`) without '..' or a device prefix (\\?\, \\.\, //?/, //./), got '$path'"
     }
     $full = [System.IO.Path]::GetFullPath($path)
     Write-Host "release-sign: $what = $full"

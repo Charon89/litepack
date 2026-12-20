@@ -172,6 +172,19 @@ Assert ([System.IO.File]::ReadAllLines($ledger).Count -eq 6) 'the ledger is unch
 Assert ((Sign ($common + @('relative\path.exe'))) -ne 0) 'a relative file that does not exist is refused'
 Assert ((Sign (@('-Backend', 'test', '-Thumbprint', $thumb, '-UnsignedList', 'unsigned.sha256', '-SignedList', $signedList, $f))) -ne 0 -and $script:last -match 'fully qualified') 'a relative list path is refused'
 
+# 2b. Path settings: the stub must be on the tools list; drive-relative, rooted-only, relative and device-prefixed
+#     paths are refused for a list and for the metadata file.
+$hg0 = Sha $g
+Assert ((Sign ($common + @('-NsisStub', $u, $g))) -ne 0 -and $script:last -match 'not on the tools list' -and (Sha $g) -eq $hg0) 'an NSIS stub that is not on the tools list is refused'
+Assert ((Sign ($common + @('-DryRun', '-NsisStub', $t, $g))) -eq 0 -and (Sha $g) -eq $hg0) 'an NSIS stub that is on the tools list is accepted (dry run)'
+$g5Base = @('-Backend', 'test', '-Thumbprint', $thumb, '-SignedList', $signedList)
+Assert ((Sign ($g5Base + @('-UnsignedList', '\dir\f', $f))) -ne 0 -and $script:last -match 'fully qualified') 'a rooted path without a drive (\dir\f) is refused'
+Assert ((Sign ($g5Base + @('-UnsignedList', 'C:f', $f))) -ne 0 -and $script:last -match 'fully qualified') 'a drive-relative path (C:f) is refused'
+Assert ((Sign (@('-Backend', 'azure', '-Metadata', 'metadata.json', '-DryRun', '-UnsignedList', $unsignedList, '-ToolsList', $toolsList, '-SignedList', $signedList, '-SignTool', $signtool, '-Dlib', $dlib, $g))) -ne 0 -and $script:last -match 'fully qualified') 'a relative -Metadata is refused'
+foreach ($prefix in '\\?\', '//?/', '\\.\', '//./') {
+    Assert ((Sign ($g5Base + @('-UnsignedList', "${prefix}C:\x\unsigned.sha256", $f))) -ne 0 -and $script:last -match 'device prefix') "a $prefix prefix on a setting path is refused"
+}
+
 # 3. A file already on the signed list is left byte-identical (and a second signature is not appended).
 $ha2 = Sha $a
 Assert ((Sign ($common + @($a))) -eq 0) 'a file already signed: exit 0'
@@ -369,7 +382,7 @@ $r = Verifier $untrustedDir $untrustedList $subject
 Assert ($r.Rc -ne 0 -and $r.Out -match 'untrusted\.exe') 'verifier fails on a PE whose root is not trusted'
 
 # A block swallowed by a syntax slip must fail the job: the number of checks is a constant.
-$expected = 95
+$expected = 104
 if ($script:count -ne $expected) { throw "FAILED: $script:count checks ran, $expected expected" }
 Write-Host "release-sign self-test: $script:count checks passed"
 exit 0
