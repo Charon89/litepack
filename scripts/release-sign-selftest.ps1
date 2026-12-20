@@ -91,7 +91,9 @@ function MakePe([string]$name, [string]$dir) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $src = Join-Path $Work "$name.rs"
     Set-Content -LiteralPath $src -Value "fn main() { println!(`"$name`"); }" -Encoding ascii
-    & rustc --edition 2021 -C opt-level=0 -o (Join-Path $dir "$name.exe") $src 2>&1 | Out-Host
+    # From the work folder: rust-toolchain.toml of the repository would make rustup install its toolchain.
+    Push-Location $Work
+    try { & rustc --edition 2021 -C opt-level=0 -o (Join-Path $dir "$name.exe") $src 2>&1 | Out-Host } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw "rustc failed for $name" }
     return (Join-Path $dir "$name.exe")
 }

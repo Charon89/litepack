@@ -27,7 +27,7 @@
 #   -DryRun                                                print the signtool command, run nothing, write nothing
 #
 # Nothing here prints a secret, a token or the metadata file's content; the metadata file is only named.
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('azure', 'test', '')][string]$Backend = '',
     [string]$UnsignedList = '',
@@ -40,7 +40,7 @@ param(
     [string]$Dlib = '',
     [string]$Metadata = '',
     [switch]$DryRun,
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Files
+    [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Files
 )
 
 Set-StrictMode -Version Latest
