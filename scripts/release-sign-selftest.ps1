@@ -210,7 +210,7 @@ $winEnv = Merge $envFull @{ LITEPACK_SIGN_LEDGER = $bledger; LITEPACK_BUNDLE_WIN
 function PlacePe([string]$name, [string]$to) { Copy-Item -LiteralPath (MakePe $name (Join-Path $Work 'src')) -Destination $to -Force }
 function Refused {
     [CmdletBinding()]
-    param([Parameter(Mandatory, Position = 0)][string]$what, [Parameter(Mandatory, Position = 1)][string[]]$argv, [Parameter(Mandatory, Position = 2)][hashtable]$envv, [Parameter(Mandatory, Position = 3)][string]$text, [Parameter(Position = 4)][string]$file)
+    param([Parameter(Mandatory, Position = 0)][string]$what, [Parameter(Mandatory, Position = 1)][AllowEmptyString()][string[]]$argv, [Parameter(Mandatory, Position = 2)][hashtable]$envv, [Parameter(Mandatory, Position = 3)][string]$text, [Parameter(Position = 4)][AllowEmptyString()][AllowNull()][string]$file)
     $h = if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) { Sha $file } else { $null }
     $rc = Sign $argv $envv
     Assert ($rc -ne 0 -and $script:last -match $text) $what
