@@ -87,8 +87,8 @@ async fn focus_state(c: &Client) -> String {
              return JSON.stringify({tag: a.tagName, id: a.id, cls: a.className, connected: a.isConnected, \
                disabled: !!a.disabled, hidden: a.hidden, tabIndex: a.tabIndex, display: s.display, \
                visibility: s.visibility, rect: [r.x, r.y, r.width, r.height], \
-               inner: [innerWidth, innerHeight], inert: !!a.closest('[inert]'), \
-               dialogOpen: !!document.querySelector('dialog[open]'), \
+               inner: [innerWidth, innerHeight], inert: !!a.closest('[inert]'), hasFocus: document.hasFocus(), \
+               dialog: (() => { const d = document.querySelector('dialog[open]'); return d ? d.id + '.' + d.className + ' stops=' + d.querySelectorAll('button,input').length + ' html=' + d.innerHTML.slice(0, 300) : null; })(), \
                panes: [...document.querySelectorAll('[data-pane]')].map(p => p.id + '.' + p.className + ':' + p.hidden + ':' + p.offsetWidth + 'x' + p.offsetHeight)});",
             vec![],
         )
@@ -219,6 +219,21 @@ async fn run(c: &Client) -> Result<(), String> {
         "the history dialog (Ctrl+Shift+H)",
     )
     .await?;
+    // Browse takes the focus and stays enabled; the latest generation cannot be rolled back to,
+    // so the second footer button (Rollback) is the disabled one. (A selector that counted the
+    // header's help button disabled Browse, and the focus fell to the body, intermittently.)
+    let footer = c
+        .execute(
+            "return [...document.querySelectorAll('dialog.wizard[open] .wizard-buttons button')].map((b) => b.disabled);",
+            vec![],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    if footer != serde_json::json!([false, true, false]) {
+        return Err(format!(
+            "the history dialog's buttons (Browse, Rollback, Close) disabled: {footer}, wanted [false, true, false]"
+        ));
+    }
     trap(c, "the history dialog").await?;
     press(c, ESCAPE, "Esc closing the history dialog").await?;
     wait_closed(c).await?;
@@ -341,7 +356,7 @@ async fn wait_closed(c: &Client) -> Result<(), String> {
 /// has stops, so that it wraps both ways).
 async fn trap(c: &Client, what: &str) -> Result<(), String> {
     for i in 0..30 {
-        press(c, TAB, "Tab in a dialog").await?;
+        press(c, TAB, &format!("Tab #{i} in {what}")).await?;
         let at = where_is_focus(c).await?;
         if at != "dialog" {
             return Err(format!("{what}: Tab #{i} left the dialog: {at}"));
