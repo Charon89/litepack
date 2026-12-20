@@ -541,7 +541,7 @@ resolved.
 | `-Thumbprint` | `LITEPACK_SIGN_THUMBPRINT` | `test`: certificate in the current user's store (signtool defaults to the SDK's, highest version) |
 | `-Timestamp`, `-DryRun` | `LITEPACK_TIMESTAMP_URL` | default `http://timestamp.acs.microsoft.com`; `-DryRun` prints the command and changes nothing |
 
-A file is signed only if its SHA-256 is on the unsigned or the signable list, is left alone if on the signed list,
+Settings that are paths must be fully qualified (`C:\x`, not `\x` or `C:x`); `-Python` is looked up on PATH. A file is signed only if its SHA-256 is on the unsigned or the signable list, is left alone if on the signed list,
 and is refused otherwise (name, hash, non-zero exit; nothing is signed when any file is refused). The file is read
 once, hashed, copied to a fresh private folder, re-hashed, signed there (three tries with a pause: a timestamp server
 outage must not fail a release) and moved back, so the bytes signed are the bytes hashed. The `azure` command is
@@ -551,11 +551,11 @@ outage must not fail a release) and moved back, so the bytes signed are the byte
 `<out>\bundle\nsis\<name>.exe` and signs it there; the uninstaller is signed through `uninstaller_sign_cmd` with a
 makensis temporary file. While a window is open the signer accepts exactly two more files, each once per window: the
 installer only at the exact path in `LITEPACK_BUNDLE_INSTALLER`, and one uninstaller directly in the window folder that
-`e7-verify-signatures.py uninstaller-check` accepts (an x86 PE with NSIS's first header carrying `FH_FLAGS_UNINSTALL`;
-with `--stub`, `e7-artefacts.py`'s `uninstaller_check` against the stub). Refused in the window: a `..` segment, a
+`e7-verify-signatures.py uninstaller-check` accepts (an x86 PE with NSIS's first header carrying `FH_FLAGS_UNINSTALL`, checked on the private copy that is then signed;
+with `-NsisStub`, whose SHA-256 must be on the tools list, `e7-artefacts.py`'s `uninstaller_check` against the stub). Refused in the window: a `..` segment, a
 `\\?\` prefix, a `:` in the leaf name (a stream), a reparse point (file or folder), a hard-link count above 1, a
 second installer or uninstaller. The window variables are set only in the bundle step's own `env:`, never through
-`GITHUB_ENV`, and every window has its own fresh ledger file.
+`GITHUB_ENV`, and every window has its own fresh ledger file. The signer appends an `intent-<kind>` line (pre-hash, zero post-hash, path) to the ledger before signtool runs and counts intents for "at most once", so a failed signature still uses its slot; the result line follows the signature.
 
 **`scripts/e7-verify-signatures.py`, the verifier.** `<dir> --signed <list> [--identity scripts/signing-identity.json]
 [--subject DN] [--issuer DN] [--eku OID] [--allow-nested sha256]`: unpacks every installer (7-Zip) and zip with the code
@@ -565,12 +565,17 @@ Warning: File is not timestamped`), more than one signature, no `Hash of file (s
 exactly the pinned one (compared by RDNs in order, commas inside quotes or escaped are kept), an Issuer or an EKU that
 differs from the pin when pinned. Subject, Issuer and EKUs come from `Get-AuthenticodeSignature` (signtool prints only
 a common name). `scripts/signing-identity.json` holds placeholders: the subject must be committed (the legal name as the
-certificate shows it), the issuer and EKU OID are filled after the first rehearsal; empty ones print a note. Any member
+certificate shows it), the issuer and EKU OID are filled after the first rehearsal. All three pins are mandatory;
+`--allow-unpinned` (the rehearsal's first run only) relaxes the issuer and EKU, never the subject. Exactly one signature
+block and a `Hash of file (sha256):` line are always required. Every non-PE member must be a known data file (the
+notices, `portable`, `[NSIS].nsi`) or named with `--allow-file`; anything else fails (closed classification). Nested
+archives are found by magic, by `zipfile.is_zipfile` and `tarfile.is_tarfile` (junk in front, SFX), bzip2, zstd, wim,
+lzma, xz and ISO as well. Any member
 that is an archive or installer (zip, msix/appx, 7z, cab, OLE/msi, rar, gzip, xz, an NSIS installer that is not an
 uninstaller) fails unless its SHA-256 is given with `--allow-nested`; an allowed one gets `signtool verify` and is
 unpacked and checked in turn (three levels). `reconcile --signed f --ledger label=f ... --inputs f ... --asset
-arch=installer --uninstaller arch=sha256` (for `assemble`) requires per architecture (labels `x64`, `arm64`) exactly one
-installer and one uninstaller ledger line, every `listed` pre-hash on an input list, every post-hash on `signed.sha256`
+arch=installer --uninstaller arch=sha256` (for `assemble`) requires both labels `x64` and `arm64` and a `--uninstaller` for each, and per architecture exactly one
+installer and one uninstaller ledger line, every intent line paired with its result and the reverse, every `listed` pre-hash on an input list, every post-hash on `signed.sha256`
 and every `signed.sha256` entry made by some ledger line, the installer's post-hash equal to the release asset's and the
 uninstaller's equal to the one inside the installer. Not established: that 7-Zip returns the signed uninstaller byte for
 byte (check on the first rehearsal; the `pes` check of `e7-artefacts.py` already assumes it can be listed), and that the

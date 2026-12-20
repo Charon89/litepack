@@ -20,8 +20,9 @@
 # (tauri-bundler 2.12.4 renames makensis's `nsis-output.exe` to `<out>\\bundle\\nsis\\<name>.exe` and signs it there);
 # (b) the uninstaller, a file directly in -BundleDir (makensis's temporary file, `%1` of the bundler's
 # uninstaller_sign_cmd) that is an x86 PE with NSIS's first header carrying FH_FLAGS_UNINSTALL and a valid stub PE
-# (scripts/e7-verify-signatures.py uninstaller-check, built on e7-artefacts.py's code; with -NsisStub, the hash-checked
-# stub is also compared by that script's `uninstaller_check`). Both are refused if: the path has a `..` segment or a
+# (scripts/e7-verify-signatures.py uninstaller-check, built on e7-artefacts.py's code, run on the private copy that is
+# then signed; with -NsisStub, whose SHA-256 must be on the tools list, the stub is also compared by that script's
+# `uninstaller_check`). Both are refused if: the path has a `..` segment or a
 # `\\?\` prefix, the leaf name has a `:` (an alternate stream), the file or its folder is a reparse point, or the file
 # has a hard-link count above 1. The window variables must be set only in the bundle step's own `env:`, never through
 # GITHUB_ENV, so that no other step can open a window.
@@ -30,8 +31,10 @@
 # signed there (up to three tries with a pause, a timestamp server outage must not fail a release), and moved back over
 # the original; nothing is trusted that changes after the read.
 #
-# After each signature the new SHA-256 and name go to the signed list and a line `kind<TAB>pre<TAB>post<TAB>path`
-# (kind: listed, installer, uninstaller) to the ledger, which scripts/e7-verify-signatures.py reconcile checks.
+# Before signtool runs, an intent line `intent-<kind><TAB>pre<TAB>000...0<TAB>path` goes to the ledger (the window's
+# "at most once" counts intents, so a failed or interrupted signature still uses its slot); after each signature the
+# new SHA-256 and name go to the signed list and a line `kind<TAB>pre<TAB>post<TAB>path` (kind: listed, installer,
+# uninstaller) to the ledger, which scripts/e7-verify-signatures.py reconcile checks, intents included.
 #
 # Parameter        Environment variable          Meaning
 #   -Backend       LITEPACK_SIGN_BACKEND         `azure` or `test`
@@ -43,7 +46,7 @@
 #   -BundleDir     LITEPACK_BUNDLE_WINDOW        makensis's output folder; unset or empty = window closed
 #   -BundleInstaller LITEPACK_BUNDLE_INSTALLER   the installer's exact full path
 #   -NsisStub      LITEPACK_NSIS_STUB            optional: the checked NSIS stub, passed to the uninstaller check
-#   -Python        LITEPACK_PYTHON               python for that check (default `python`)
+#   -Python        LITEPACK_PYTHON               python for that check (default `python`, looked up on PATH)
 #   -SignTool      LITEPACK_SIGNTOOL             azure: required, checked on the tools list; test: default is the SDK's
 #   -Dlib          LITEPACK_SIGN_DLIB            azure: required, checked on the tools list
 #   -Metadata      LITEPACK_SIGN_METADATA        azure: the metadata.json (never printed)
@@ -102,6 +105,7 @@ $Metadata = Pick 'Metadata' $Metadata 'LITEPACK_SIGN_METADATA'
 
 function Fail([string]$message) {
     [Console]::Error.WriteLine("release-sign: $message")
+    if (Get-Command Cleanup -ErrorAction SilentlyContinue) { Cleanup }
     exit 1
 }
 
@@ -115,8 +119,8 @@ function Sha256Of([string]$path) {
 
 # A setting that is a path must be absolute; it is printed once resolved.
 function AbsPath([string]$what, [string]$path) {
-    if (-not [System.IO.Path]::IsPathRooted($path) -or $path.StartsWith('\\?\') -or $path -match '(^|[\\/])\.\.([\\/]|$)') {
-        Fail "$what must be an absolute path without '..' or a \\?\ prefix, got '$path'"
+    if (-not [System.IO.Path]::IsPathFullyQualified($path) -or $path.StartsWith('\\?\') -or $path -match '(^|[\\/])\.\.([\\/]|$)') {
+        Fail "$what must be a fully qualified path (drive and root, not `\dir\f` or `C:f`) without '..' or a \\?\ prefix, got '$path'"
     }
     $full = [System.IO.Path]::GetFullPath($path)
     Write-Host "release-sign: $what = $full"
@@ -205,6 +209,7 @@ if ($Backend -eq 'azure') {
     $tools = ReadList $ToolsList 'tools list' $false
     $SignTool = AbsPath 'signtool' $SignTool
     $Dlib = AbsPath 'dlib' $Dlib
+    $Metadata = AbsPath 'metadata' $Metadata
     foreach ($p in @($SignTool, $Dlib)) {
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "no such tool file: $p" }
         if (-not $tools.Contains((Sha256Of $p))) { Fail "$p is not on the tools list (its SHA-256 is $(Sha256Of $p))" }
@@ -214,6 +219,29 @@ if ($Backend -eq 'azure') {
 else {
     $exe = if ($SignTool) { AbsPath 'signtool' $SignTool } else { FindSignTool }
 }
+
+if ($NsisStub) {
+    $NsisStub = AbsPath 'nsis stub' $NsisStub
+    if (-not $ToolsList) { Fail 'an NSIS stub needs the tools list (-ToolsList) to check its SHA-256 on' }
+    $toolsForStub = ReadList $ToolsList 'tools list' $false
+    if (-not (Test-Path -LiteralPath $NsisStub -PathType Leaf)) { Fail "no such NSIS stub: $NsisStub" }
+    if (-not $toolsForStub.Contains((Sha256Of $NsisStub))) { Fail "the NSIS stub $NsisStub is not on the tools list (its SHA-256 is $(Sha256Of $NsisStub))" }
+}
+
+# One private folder for the run: every file that may be signed is copied here first and is signed from here.
+$privRoot = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$script:copies = 0
+function PrivateCopy([string]$name, [byte[]]$bytes, [string]$hash) {
+    if (-not (Test-Path -LiteralPath $privRoot)) { [void](New-Item -ItemType Directory -Path $privRoot) }
+    $script:copies++
+    $dir = Join-Path $privRoot ([string]$script:copies)
+    [void](New-Item -ItemType Directory -Path $dir)
+    $work = Join-Path $dir $name
+    [System.IO.File]::WriteAllBytes($work, $bytes)
+    if ((Sha256Of $work) -ne $hash) { Fail "$($name): the private copy does not have the listed hash" }
+    return $work
+}
+function Cleanup { if (Test-Path -LiteralPath $privRoot) { Remove-Item -LiteralPath $privRoot -Recurse -Force -ErrorAction SilentlyContinue } }
 
 # The bundle window: open only while the folder named by -BundleDir exists.
 $window = $null
@@ -238,7 +266,7 @@ if ($Ledger) {
 # Decide for every file first; nothing is signed if one is refused.
 $todo = @()
 $refused = @()
-$windowKinds = @{ installer = [bool]($ledgerKinds -contains 'installer'); uninstaller = [bool]($ledgerKinds -contains 'uninstaller') }
+$windowKinds = @{ installer = [bool]($ledgerKinds -contains 'intent-installer'); uninstaller = [bool]($ledgerKinds -contains 'intent-uninstaller') }
 foreach ($f in $Files) {
     $problem = PathProblem $f
     if ($problem) { $refused += $problem; continue }
@@ -248,6 +276,7 @@ foreach ($f in $Files) {
     $hash = Sha256OfBytes $bytes
     $name = Split-Path -Leaf $full
     $kind = $null
+    $preCopy = $null
     if ($signed.Contains($hash)) {
         Write-Host "release-sign: $name ($hash) is on the signed list: left alone"
         continue
@@ -269,11 +298,12 @@ foreach ($f in $Files) {
         elseif ($dir -ieq $window) {
             if ($windowKinds.uninstaller) { $refused += "$name ($hash): a second uninstaller in one bundle window" }
             else {
-                $pyArgs = @('-I', (Join-Path $PSScriptRoot 'e7-verify-signatures.py'), 'uninstaller-check', $full)
-                if ($NsisStub) { $pyArgs += @('--stub', (AbsPath 'nsis stub' $NsisStub)) }
+                $copyForCheck = PrivateCopy $name $bytes $hash
+                $pyArgs = @('-I', (Join-Path $PSScriptRoot 'e7-verify-signatures.py'), 'uninstaller-check', $copyForCheck)
+                if ($NsisStub) { $pyArgs += @('--stub', $NsisStub) }
                 $out = (& $Python @pyArgs 2>&1 | Out-String).Trim()
                 if ($LASTEXITCODE -ne 0) { $refused += "$name ($hash): not an NSIS uninstaller: $out" }
-                else { $kind = 'uninstaller'; $windowKinds.uninstaller = $true }
+                else { $kind = 'uninstaller'; $windowKinds.uninstaller = $true; $preCopy = $copyForCheck }
             }
         }
         else { $refused += "$name ($hash): on no list and neither the bundle installer nor a file directly in the bundle folder" }
@@ -281,36 +311,31 @@ foreach ($f in $Files) {
     else {
         $refused += "$name ($hash): on no list and outside the bundle window"
     }
-    if ($kind) { $todo += [pscustomobject]@{ Path = $full; Name = $name; Hash = $hash; Kind = $kind; Bytes = $bytes } }
+    if ($kind) { $todo += [pscustomobject]@{ Path = $full; Name = $name; Hash = $hash; Kind = $kind; Bytes = $bytes; Copy = $preCopy } }
 }
 if ($refused.Count -gt 0) {
     Fail ('refused: ' + ($refused -join '; ') + '; nothing was signed')
 }
-if ($todo.Count -eq 0) { exit 0 }
+if ($todo.Count -eq 0) { Cleanup; exit 0 }
 
 $tsa = @('/tr', $Timestamp, '/td', 'SHA256')
 foreach ($t in $todo) {
-    if ($DryRun) {
-        $shown = @($t.Path)
-    }
-    else {
-        # Hash and sign the same bytes: a private copy of what was read, re-hashed before signing.
-        $priv = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
-        [void](New-Item -ItemType Directory -Path $priv)
-        $work = Join-Path $priv $t.Name
-        [System.IO.File]::WriteAllBytes($work, $t.Bytes)
-        if ((Sha256Of $work) -ne $t.Hash) { Fail "$($t.Name): the private copy does not have the listed hash" }
-        $shown = @($work)
-    }
+    # Hash and sign the same bytes: the private copy of what was read, re-hashed before signing (the uninstaller's
+    # was made, and checked, at the decision).
+    $work = if ($t.Copy) { $t.Copy } else { PrivateCopy $t.Name $t.Bytes $t.Hash }
+    if ((Sha256Of $work) -ne $t.Hash) { Fail "$($t.Name): the private copy changed before signing" }
     if ($Backend -eq 'azure') {
-        $argv = @('sign', '/fd', 'SHA256') + $tsa + @('/dlib', $Dlib, '/dmdf', $Metadata) + $shown
+        $argv = @('sign', '/fd', 'SHA256') + $tsa + @('/dlib', $Dlib, '/dmdf', $Metadata, $work)
     }
     else {
-        $argv = @('sign', '/sha1', $Thumbprint, '/fd', 'SHA256') + $tsa + $shown
+        $argv = @('sign', '/sha1', $Thumbprint, '/fd', 'SHA256') + $tsa + @($work)
     }
     if ($DryRun) {
-        Write-Host ("release-sign: dry run ($($t.Kind)): " + (@($exe) + $argv -join ' '))
+        Write-Host ("release-sign: dry run ($($t.Kind)): " + (@($exe) + $argv -join ' ').Replace($work, $t.Path))
         continue
+    }
+    if ($ledgerPath) {
+        [System.IO.File]::AppendAllText($ledgerPath, "intent-$($t.Kind)`t$($t.Hash)`t$('0' * 64)`t$($t.Path)`n", [System.Text.UTF8Encoding]::new($false))
     }
     Write-Host "release-sign: signing $($t.Name) ($($t.Hash), $($t.Kind)) with the $Backend backend"
     $ok = $false
@@ -323,11 +348,10 @@ foreach ($t in $todo) {
             [System.IO.File]::WriteAllBytes($work, $t.Bytes)   # a failed try must leave the pre-sign bytes
         }
     }
-    if (-not $ok) { Remove-Item -LiteralPath $priv -Recurse -Force -ErrorAction SilentlyContinue; Fail "signtool failed on $($t.Name) three times" }
+    if (-not $ok) { Fail "signtool failed on $($t.Name) three times" }
     $after = Sha256Of $work
     if ($after -eq $t.Hash) { Fail "$($t.Name) is byte-identical after signtool: not signed" }
     Move-Item -LiteralPath $work -Destination $t.Path -Force
-    Remove-Item -LiteralPath $priv -Recurse -Force
     [System.IO.File]::AppendAllText($SignedList, "$after *$($t.Name)`n", [System.Text.Encoding]::ASCII)
     if ($ledgerPath) {
         [System.IO.File]::AppendAllText($ledgerPath, "$($t.Kind)`t$($t.Hash)`t$after`t$($t.Path)`n", [System.Text.UTF8Encoding]::new($false))
@@ -335,4 +359,5 @@ foreach ($t in $todo) {
     [void]$signed.Add($after)
     Write-Host "release-sign: $($t.Name) signed ($($t.Kind)), new SHA-256 $after, on the signed list"
 }
+Cleanup
 exit 0

@@ -139,11 +139,12 @@ Assert ((Sign ($common + @($a, $b, $t))) -eq 0) 'a listed file and a signable-li
 $signedLines = [System.IO.File]::ReadAllLines($signedList)
 Assert ($signedLines.Count -eq 3) 'signed.sha256 has three lines'
 $ledgerLines = [System.IO.File]::ReadAllLines($ledger)
-Assert ($ledgerLines.Count -eq 3) 'the ledger has three lines'
+Assert ($ledgerLines.Count -eq 6) 'the ledger has six lines: an intent and a result per signature'
 foreach ($p in $a, $b, $t) {
     $leaf = Split-Path -Leaf $p
     Assert ((Sha $p) -ne $before[$p]) "$leaf changed"
     Assert ($signedLines -contains "$(Sha $p) *$leaf") "$leaf is on signed.sha256 with its new hash"
+    Assert (@($ledgerLines | Where-Object { $_ -like "intent-listed`t$($before[$p])`t$('0' * 64)`t*$leaf" }).Count -eq 1) "$leaf has its intent line before the signature"
     Assert (@($ledgerLines | Where-Object { $_ -like "listed`t$($before[$p])`t$(Sha $p)`t*$leaf" }).Count -eq 1) "$leaf is in the ledger with its pre-hash and post-hash"
     Assert ((Verify $p).Rc -eq 0) "signtool verify /pa passes on $leaf"
 }
@@ -164,7 +165,7 @@ Assert ((Sign ($common + @($mk))) -ne 0 -and (Sha $mk) -eq $hm) 'a tool on the t
 $rc = Sign ($common + @($f, $u))
 Assert ($rc -ne 0 -and (Sha $f) -eq $hf -and (Sha $u) -eq $hu) 'a listed and an unlisted file together: refused, neither signed'
 Assert ([System.IO.File]::ReadAllLines($signedList).Count -eq 3) 'signed.sha256 is unchanged by the refusals'
-Assert ([System.IO.File]::ReadAllLines($ledger).Count -eq 3) 'the ledger is unchanged by the refusals'
+Assert ([System.IO.File]::ReadAllLines($ledger).Count -eq 6) 'the ledger is unchanged by the refusals'
 Assert ((Sign ($common + @('relative\path.exe'))) -ne 0) 'a relative file that does not exist is refused'
 Assert ((Sign (@('-Backend', 'test', '-Thumbprint', $thumb, '-UnsignedList', 'unsigned.sha256', '-SignedList', $signedList, $f))) -ne 0 -and $script:last -match 'absolute path') 'a relative list path is refused'
 
@@ -243,7 +244,7 @@ Assert (-not (Test-Path -LiteralPath $bledger)) 'a dry run writes no ledger'
 Assert ((Sign @($installer) $winEnv) -eq 0) 'window open: the installer at its exact path is signed'
 Assert ((Sha $installer) -ne $hi -and ([System.IO.File]::ReadAllLines($signedList) -contains "$(Sha $installer) *$(Split-Path -Leaf $installer)")) 'the installer is on signed.sha256'
 $bl = [System.IO.File]::ReadAllLines($bledger)
-Assert ($bl.Count -eq 1 -and $bl[0] -like "installer`t$hi`t$(Sha $installer)`t*") 'the window ledger holds the installer with its pre-hash and post-hash'
+Assert ($bl.Count -eq 2 -and $bl[0] -like "intent-installer`t$hi`t*" -and $bl[1] -like "installer`t$hi`t$(Sha $installer)`t*") 'the window ledger holds the installer's intent, then its pre-hash and post-hash'
 Assert ((Verify $installer).Rc -eq 0) 'signtool verify /pa passes on the installer'
 PlacePe 'installerB' $installer
 $hi2 = Sha $installer
@@ -253,10 +254,15 @@ New-Item -ItemType Directory -Force -Path $late | Out-Null
 PlacePe 'late' (Join-Path $late 'late.exe')
 Refused 'window closed again: the next file in a folder is refused' @((Join-Path $late 'late.exe')) $envFull 'outside the bundle window' (Join-Path $late 'late.exe')
 
+# A window whose ledger already holds an uninstaller intent refuses a second uninstaller.
+$uledger = Join-Path $Work 'uninstaller-ledger.tsv'
+[System.IO.File]::WriteAllText($uledger, "intent-uninstaller`t$('1' * 64)`t$('0' * 64)`tC:\earlier\uninst.exe`n", [System.Text.Encoding]::ASCII)
+Refused 'window open: a second uninstaller in one window is refused' @('-DryRun', $unin) (Merge $winEnv @{ LITEPACK_SIGN_LEDGER = $uledger }) 'second uninstaller' $unin
+
 # 4b. The ledger against the signed list.
 $inputsArgs = @('--inputs', $unsignedList, '--inputs', $signableList)
 $r = Py (@($verifier, 'reconcile', '--signed', $signed1, '--ledger', "listed=$ledger1") + $inputsArgs)
-Assert ($r.Rc -eq 0) 'reconcile passes on the listed signatures of step 1'
+Assert ($r.Rc -ne 0 -and $r.Out -match 'no ledger for x64' -and $r.Out -notmatch 'surplus') 'reconcile needs both architecture ledgers: a listed-only call fails, the listed ledger itself is fine'
 $surplus = Join-Path $Work 'signed-surplus.sha256'
 Copy-Item -LiteralPath $signed1 -Destination $surplus
 [System.IO.File]::AppendAllText($surplus, "$('f' * 64) *surplus.exe`n", [System.Text.Encoding]::ASCII)
@@ -265,7 +271,7 @@ Assert ($r.Rc -ne 0 -and $r.Out -match 'surplus') 'reconcile fails on a signed h
 $r = Py (@($verifier, 'reconcile', '--signed', $signedList, '--ledger', "x64=$bledger", '--ledger', "listed=$ledger1") + $inputsArgs + @('--asset', "x64=$installer"))
 Assert ($r.Rc -ne 0 -and $r.Out -match '0 uninstaller') 'reconcile fails on a window without an uninstaller'
 $r = Py (@($verifier, 'reconcile', '--signed', $signedList, '--ledger', "listed=$ledger1", '--ledger', "x64=$bledger") + $inputsArgs)
-Assert ($r.Out -match 'release asset') 'reconcile compares the installer with the release asset'
+Assert ($r.Rc -ne 0 -and $r.Out -match 'release asset') 'reconcile compares the installer with the release asset'
 
 # 5. The azure backend: the pinned tools only, the design's command in a dry run, nothing signed, metadata not printed.
 $meta = Join-Path $Work 'metadata.json'
@@ -328,9 +334,9 @@ $r = Verifier $good $signedList 'CN=Someone Else'
 Assert ($r.Rc -ne 0 -and $r.Out -match "expected 'CN=Someone Else'") 'verifier fails on a wrong expected subject'
 $r = Verifier $good $signedList 'CN=LitePack Test, O=Nobody, C=ZZ'
 Assert ($r.Rc -ne 0 -and $r.Out -match 'signed by') 'verifier compares the full DN: a longer expected DN does not match'
-$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=Other CA', '--signtool', $signtool)
+$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=Other CA', '--eku', '1.3.6.1.5.5.7.3.3', '--signtool', $signtool)
 Assert ($r.Rc -ne 0 -and $r.Out -match 'issued by') 'verifier fails on a wrong issuer'
-$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--eku', '1.2.3.4', '--signtool', $signtool)
+$r = Py @($verifier, $good, '--signed', $signedList, '--subject', 'CN=LitePack Test', '--issuer', 'CN=LitePack Test', '--eku', '1.2.3.4', '--signtool', $signtool)
 Assert ($r.Rc -ne 0 -and $r.Out -match 'lack 1.2.3.4') 'verifier fails on a missing EKU'
 
 # A zip inside the asset is refused unless allow-listed, whatever it holds.

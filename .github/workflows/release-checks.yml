@@ -248,6 +248,7 @@ jobs:
             foreach ($s in 'Root', 'TrustedPublisher') {
               certutil -delstore $s $t
               if ($LASTEXITCODE -ne 0) { $bad += "certutil -delstore $s $t exited $LASTEXITCODE" }
+              if (Test-Path -LiteralPath "Cert:\LocalMachine\$s\$t") { $bad += "$t is still in LocalMachine\$s" }
             }
           }
           foreach ($c in $t, $env:LITEPACK_TEST_THUMB2) {
