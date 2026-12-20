@@ -78,12 +78,18 @@ SIGNING_IF = "if: ${{ needs.preflight.outputs.mode == 'rehearsal' || needs.prefl
 GATE_JOBS = ["assemble", "smoke-x64", "smoke-arm64", "verify-x64", "verify-arm64", "install-arm64", "refuse-arm64-on-x64"]
 
 
-def gate_if(extra=()):
+def gate_if(extra=(), first=("preflight",)):
     return ("if: ${{ !cancelled() && needs.preflight.outputs.mode == 'release' && "
-            + " && ".join(f"needs.{j}.result == 'success'" for j in GATE_JOBS + list(extra)) + " }}")
+            + " && ".join(f"needs.{j}.result == 'success'" for j in list(first) + GATE_JOBS + list(extra)) + " }}")
 
 
-JOB_IF = {SIGNING_JOB: SIGNING_IF, ATTEST_JOB: gate_if(), DRAFT_JOB: gate_if([ATTEST_JOB])}
+JOB_IF = {SIGNING_JOB: SIGNING_IF, ATTEST_JOB: gate_if(first=("preflight", "build-x64", "build-arm64")),
+          DRAFT_JOB: gate_if([ATTEST_JOB])}
+SIGN_LINE = "SIGN: ${{ needs.preflight.outputs.mode != 'unsigned' && '1' || '0' }}"
+SIGN_JOBS = ["package", "assemble", "verify-x64", "verify-arm64"]
+RETENTION_RE = re.compile(r"^retention-days: \$\{\{ needs\.preflight\.outputs\.mode == 'release' && 1 \|\| \d+ \}\}$")
+UNCHECKED_RE = re.compile(r"\|\|\s*(true|:|exit\s+0)\b|\bset\s+\+e\b|continue-on-error")
+FALSE_IF_RE = re.compile(r"^(- )?if:\s*(\$\{\{\s*)?(false|0|''|\"\")\s*(\}\})?$")
 # Each job's own `permissions:` block, closed; a job not named here has `contents: read` (a block is optional there).
 PERMISSIONS = {
     SIGNING_JOB: ["contents: read", "id-token: write"],
@@ -136,6 +142,96 @@ RELEASE_STEP_YAML = """\
           grep -Fxq "$SHA" "$RUNNER_TEMP/main-first-parent.txt" || { echo "$SHA is not on origin/main's first-parent history"; exit 1; }
           echo "release checks passed: $REF is $SHA on main, version $VERSION"
 """
+# The whole `draft` job (the only job with `contents: write`, no gh token job-wide, two checked-out-free steps that call
+# gh): committed text, compared line for line, so no step, action, env, flag or command can be added or removed.
+DRAFT_JOB_YAML = r"""
+  draft:
+    name: draft release (ubuntu-24.04)
+    needs: [preflight, assemble, smoke-x64, smoke-arm64, verify-x64, verify-arm64, install-arm64, refuse-arm64-on-x64, attest]
+    if: ${{ !cancelled() && needs.preflight.outputs.mode == 'release' && needs.preflight.result == 'success' && needs.assemble.result == 'success' && needs.smoke-x64.result == 'success' && needs.smoke-arm64.result == 'success' && needs.verify-x64.result == 'success' && needs.verify-arm64.result == 'success' && needs.install-arm64.result == 'success' && needs.refuse-arm64-on-x64.result == 'success' && needs.attest.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SUMS: ${{ needs.assemble.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+      - name: The assets against assemble's SHA256SUMS hash, SHA256SUMS and the expected names
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/assets"
+          test -n "$SUMS"
+          test "$(sha256sum "$A/SHA256SUMS" | cut -d ' ' -f 1)" = "$SUMS" || { echo "SHA256SUMS is not assemble's"; exit 1; }
+          (cd "$A" && sha256sum -c SHA256SUMS)
+          python3 -I scripts/e7-assets.py check --version "$VERSION" "$A"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/assets"
+          flags=(--draft --verify-tag --latest=false)
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          printf 'LitePack %s\n\nA draft, made by the Release workflow from the tag v%s. Nothing here is published: the owner publishes after the checks of docs/RELEASING.md. Verify a download with: gh attestation verify <file> --repo Charon89/litepack\n' "$VERSION" "$VERSION" > "$RUNNER_TEMP/notes.md"
+          python3 -I scripts/e7-assets.py expected --version "$VERSION" > "$RUNNER_TEMP/names.txt"
+          mapfile -t files < <(sed "s#^#$A/#" "$RUNNER_TEMP/names.txt")
+          test "${#files[@]}" = 7
+          gh release create "v$VERSION" "${flags[@]}" --title "LitePack $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}" "$A/SHA256SUMS"
+      - name: The draft, read back
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
+          python3 -I scripts/e7-assets.py draft-check --version "$VERSION" "$RUNNER_TEMP/release.json"
+"""
+# assemble's verifier step (the check that every signature in the release assets is the pinned identity's).
+VERIFY_STEP_YAML = r"""
+      - name: Signatures reconciled with the ledgers, and every signature verified
+        if: env.SIGN == '1'
+        env:
+          MODE: ${{ needs.preflight.outputs.mode }}
+        run: |
+          set -euo pipefail
+          python -I scripts/e7-verify-signatures.py --self-test
+          case "$MODE" in
+            rehearsal) identity=scripts/signing-identity-rehearsal.json ;;
+            release) identity=scripts/signing-identity.json ;;
+            *) echo "no signing identity for the mode $MODE"; exit 1 ;;
+          esac
+          cat "$T/signed-x64/signed.sha256" "$T/signed-arm64/signed.sha256" > "$T/signed-all.sha256"
+          args=()
+          for arch in x64 arm64; do
+            out="$T/unp-$arch"
+            "$SZ" x -y -o"$out" "$T/assets/LitePack_${VERSION}_${arch}-setup.exe" > /dev/null
+            mapfile -t u < <(find "$out" -maxdepth 1 -iname uninstall.exe)
+            test "${#u[@]}" = 1 || { echo "$arch: expected one uninstall.exe in the installer: ${u[*]}"; exit 1; }
+            h="$(sha256sum "${u[0]}" | cut -d ' ' -f 1)"
+            echo "$arch: uninstall.exe extracted by 7-Zip: SHA-256 $h"
+            args+=(--ledger "$arch=$T/signed-$arch/ledger.tsv" --asset "$arch=$T/assets/LitePack_${VERSION}_${arch}-setup.exe" --uninstaller "$arch=$h")
+          done
+          python -I scripts/e7-verify-signatures.py reconcile --signed "$T/signed-all.sha256" \
+            --inputs "$T/unsigned-x64/unsigned.sha256" --inputs "$T/unsigned-arm64/unsigned.sha256" \
+            --inputs "$T/tools/signable.sha256" "${args[@]}"
+          # modern-wizard.bmp: NSIS Modern UI's wizard bitmap (Contrib/Graphics/Wizard/win.bmp of the pinned NSIS, which
+          # the Modern UI copies to $PLUGINSDIR\modern-wizard.bmp), allowed only with the SHA-256 that tools.sha256
+          # lists for it; the verifier still checks by content that it is neither a PE nor an archive.
+          bmp="$(grep -E ' \*?NSIS/Contrib/Graphics/Wizard/win\.bmp$' "$T/tools/tools.sha256" | cut -d ' ' -f 1)"
+          test "$(printf '%s\n' "$bmp" | grep -cE '^[0-9a-f]{64}$')" = 1 || { echo "no single SHA-256 for NSIS's win.bmp on tools.sha256"; exit 1; }
+          echo "modern-wizard.bmp is allowed only with SHA-256 $bmp (NSIS/Contrib/Graphics/Wizard/win.bmp on tools.sha256)"
+          python -I scripts/e7-verify-signatures.py "$T/assets" --signed "x64=$T/signed-x64/signed.sha256" \
+            --signed "arm64=$T/signed-arm64/signed.sha256" --identity "$identity" --mode "$MODE" \
+            --allow-file "modern-wizard.bmp=$bmp" \
+            --version "$VERSION" --signtool "$T/tools/signtool/signtool.exe" --sevenzip "$SZ"
+"""
 MODE_STEP = [l.strip() for l in MODE_STEP_YAML.splitlines() if l.strip()]
 RELEASE_STEP = [l.strip() for l in RELEASE_STEP_YAML.splitlines() if l.strip()]
 # Anything that trusts the test root belongs to the rehearsal mode, wherever it appears.
@@ -144,7 +240,8 @@ TEST_ROOT_WORDS = re.compile(r"e7-test-root\.py|Import-Certificate|LocalMachine[
 # the shell builtins that assign (`read`, `export`, `declare`, `typeset`, `local`, `readonly`, `printf -v`, `mapfile`), and a
 # `mode=`/`MODE=` written to the step output or environment file.
 MODE_ASSIGN = re.compile(r"(^|[\s;(&|\"'])(mode|MODE)\+?=")
-MODE_BUILTIN = re.compile(r"\b(read|export|declare|typeset|local|readonly|mapfile|readarray|printf\s+-v)\b[^\n;|&]*\b(mode|MODE)\b")
+MODE_BUILTIN = re.compile(r"\b(read|export|declare|typeset|local|readonly|mapfile|readarray|printf\s+-v)\b[^\n;|&]*\b(mode|MODE)\b"
+                          r"|\bfor\s+(mode|MODE)\s+in\b|\$\{(mode|MODE):?[=+]|\beval\b")
 N1_WORDS = re.compile(r"selftest|--subject\b|--issuer\b|--eku\b")
 FORBIDDEN = [
     (re.compile(r"(^|[^A-Za-z0-9_-])environment\s*:"), "an `environment:` key"),
@@ -493,6 +590,56 @@ def release_rules(path, lines, jobs):
                     errors.append(f"{path}:{first}: `gh release create` lacks {need}")
             if "--draft=" in joined:
                 errors.append(f"{path}:{first}: `--draft=` with a value")
+    # The draft job is committed text; the verification steps cannot be removed, skipped or made to pass.
+    own = [(n, l.strip()) for n, l in code if jobs[n - 1] == DRAFT_JOB]
+    want = [l.strip() for l in DRAFT_JOB_YAML.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    if DRAFT_JOB in names and [x for _, x in own] != want:
+        errors.append(f"{path}:{own[0][0] if own else 0}: the draft job is not the committed text "
+                      f"(first difference: {first_difference([x for _, x in own], want)})")
+    for n, l in code:
+        s = l.strip()
+        if "continue-on-error" in s:
+            errors.append(f"{path}:{n}: `continue-on-error` in a release workflow: {s}")
+        if re.search(r"\bset\s+\+e\b", s):
+            errors.append(f"{path}:{n}: `set +e` in a release workflow: {s}")
+        if FALSE_IF_RE.match(s):
+            errors.append(f"{path}:{n}: an `if:` that is always false: {s}")
+        if s.startswith("retention-days:") and not RETENTION_RE.match(s):
+            errors.append(f"{path}:{n}: a retention that is not `retention-days: ${{{{ needs.preflight.outputs.mode == 'release' && 1 || <days> }}}}`: {s}")
+        if re.match(r"^SIGN:", s) and s != SIGN_LINE:
+            errors.append(f"{path}:{n}: a SIGN line that is not `{SIGN_LINE}`: {s}")
+    for j in SIGN_JOBS:
+        if j in names and not any(jobs[n - 1] == j and l.strip() == SIGN_LINE for n, l in code):
+            errors.append(f"{path}: the {j} job lacks the line `{SIGN_LINE}`")
+    if "assemble" in names and not any(jobs[n - 1] == "assemble" and l.strip() == SIGN_LINE for n, l in code):
+        errors.append(f"{path}: the assemble job lacks the line `{SIGN_LINE}`")
+    verify = [st for st in steps if st[0] == "assemble" and any("every signature verified" in l for _, l in st[2][:1])]
+    vwant = [l.strip() for l in VERIFY_STEP_YAML.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    if "assemble" in names and len(verify) != 1:
+        errors.append(f"{path}: {len(verify)} signature-verification steps in assemble, expected one")
+    elif verify and step_body(verify[0]) != vwant:
+        errors.append(f"{path}:{verify[0][1]}: assemble's verification step is not the committed text "
+                      f"(first difference: {first_difference(step_body(verify[0]), vwant)})")
+    leafs = [st for st in steps if re.search(r"e7-verify-signatures\.py\s+leaf\b", " ".join(step_body(st)))]
+    sign_leafs = [st for st in leafs if st[0] == SIGNING_JOB]
+    if SIGNING_JOB in names:
+        if len(sign_leafs) != 1:
+            errors.append(f"{path}: {len(sign_leafs)} `leaf` calls in the {SIGNING_JOB} job, expected one")
+        else:
+            first_bundle = next((n for n, l in code if jobs[n - 1] == SIGNING_JOB and "cargo-tauri" in l), None)
+            if first_bundle is not None and sign_leafs[0][1] > first_bundle:
+                errors.append(f"{path}:{sign_leafs[0][1]}: the `leaf` call is after the first cargo-tauri line ({first_bundle})")
+            if first_bundle is None:
+                errors.append(f"{path}: the {SIGNING_JOB} job has no cargo-tauri line to order the `leaf` call against")
+            lb = step_body(sign_leafs[0])
+            if "set -euo pipefail" not in lb or any(x.startswith("if:") for x in lb):
+                errors.append(f"{path}:{sign_leafs[0][1]}: the leaf step lacks `set -euo pipefail` or has an `if:`")
+    for job, first, body in steps:
+        text = step_body((job, first, body))
+        if any("e7-verify-signatures.py" in x for x in text):
+            for x in text:
+                if UNCHECKED_RE.search(x):
+                    errors.append(f"{path}:{first}: a verifier step swallows a failure: {x}")
     # Steps: the test root and both identity files belong to their modes.
     for job, first, body in steps:
         text = [(n, l.strip()) for n, l in body if not l.lstrip().startswith("#")]
@@ -603,9 +750,18 @@ jobs:
       - run: echo ok
         env:
           X: ${{ secrets.AZURE_CLIENT_ID }}
+      - name: leaf
+        env:
+          MODE: ${{ needs.preflight.outputs.mode }}
+        run: |
+          set -euo pipefail
+          python -I scripts/e7-verify-signatures.py leaf x.exe --identity "$identity" --mode "$MODE"
+      - run: x/cargo-tauri.exe bundle
   assemble:
     runs-on: ubuntu-24.04
     needs: [preflight, sign]
+    env:
+      @@SIGN@@
     steps:
       - name: Test root
         if: needs.preflight.outputs.mode == 'rehearsal'
@@ -622,6 +778,7 @@ jobs:
           python -I scripts/e7-verify-signatures.py reconcile --signed s --ledger l --inputs i
           python -I scripts/e7-verify-signatures.py d --identity "$identity" --mode "$MODE"
           echo verified
+@@VERIFY@@
   attest:
     runs-on: ubuntu-24.04
     needs: [preflight, assemble]
@@ -635,25 +792,15 @@ jobs:
       - uses: actions/attest@@@SHA@ # v4.2.2
         with:
           subject-checksums: x
-  draft:
-    runs-on: ubuntu-24.04
-    needs: [preflight, assemble, attest]
-    @@DRAFT_IF@@
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@@@SHA@ # v6.0.1
-      - run: |
-          flags=(--draft --verify-tag --latest=false)
-          gh release create "v$VERSION" "${flags[@]}" --title t a b
-      - run: gh release view "v$VERSION" --json isDraft
+@@DRAFT@@
 """
 
 
 def release_fixture():
     return (RELEASE.replace("@@MODE@@", MODE_STEP_YAML.rstrip("\n")).replace("@@RELEASE@@", RELEASE_STEP_YAML.rstrip("\n"))
             .replace("@@SIGN_IF@@", SIGNING_IF).replace("@@SIGN_ENV@@", SIGNING_ENVIRONMENT)
-            .replace("@@ATTEST_IF@@", JOB_IF[ATTEST_JOB]).replace("@@DRAFT_IF@@", JOB_IF[DRAFT_JOB]).replace("@@SHA@", SHA40))
+            .replace("@@ATTEST_IF@@", JOB_IF[ATTEST_JOB]).replace("@@SIGN@@", SIGN_LINE).replace("@@VERIFY@@", VERIFY_STEP_YAML.rstrip("\n"))
+            .replace("@@DRAFT@@", DRAFT_JOB_YAML.rstrip("\n")).replace("@@SHA@", SHA40))
 
 
 RELEASE = release_fixture()
@@ -827,6 +974,45 @@ def self_test():
         ]:
             errs = rel(text)
             check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
+        # Fix round 1 (R-review of PR 189): the draft job is committed text; the verification steps cannot be disarmed.
+        D = DRAFT_JOB_YAML.rstrip("\n")
+        flags_line = "          flags=(--draft --verify-tag --latest=false)\n"
+        for name, text, expect in [
+            ("flags reassigned before gh release create", RELEASE.replace(flags_line, flags_line + "          flags=(--latest)\n"), "draft job is not the committed text"),
+            ("--draft left only in an echo", RELEASE.replace(flags_line, '          echo "--draft"\n          flags=(--verify-tag --latest=false)\n'), "draft job is not the committed text"),
+            ("a third-party action in draft", RELEASE.replace("      - name: The assets against assemble", f"      - uses: softprops/action-gh-release@{SHA40} # v2.0.0\n      - name: The assets against assemble", 1), "draft job is not the committed text"),
+            ("curl -X PATCH in draft", RELEASE.replace(flags_line, flags_line + "          curl -X PATCH -H \"Authorization: Bearer $GH_TOKEN\" x\n"), "draft job is not the committed text"),
+            ("gh api -F draft=false in draft", RELEASE.replace(flags_line, flags_line + "          gh api repos/x/y/releases/1 -F draft=false\n"), "draft job is not the committed text"),
+            ("git push with the token in draft", RELEASE.replace(flags_line, flags_line + "          git push https://x:$GH_TOKEN@github.com/x/y HEAD:main\n"), "draft job is not the committed text"),
+            ("persist-credentials removed from draft", RELEASE.replace("          persist-credentials: false\n", "", 1) if D.count("persist-credentials") else RELEASE, "draft job is not the committed text"),
+            ("the SUMS check removed from draft", RELEASE.replace('          test "$(sha256sum "$A/SHA256SUMS" | cut -d \' \' -f 1)" = "$SUMS" || { echo "SHA256SUMS is not assemble\'s"; exit 1; }\n', ""), "draft job is not the committed text"),
+            ("GH_TOKEN job-wide in draft", RELEASE.replace("      VERSION: ${{ needs.preflight.outputs.version }}\n      SUMS:", "      GH_TOKEN: ${{ github.token }}\n      VERSION: ${{ needs.preflight.outputs.version }}\n      SUMS:"), "draft job is not the committed text"),
+            ("the leaf step deleted", RELEASE.replace("      - name: leaf\n", "      - name: other\n").replace('leaf x.exe --identity "$identity" --mode "$MODE"', "echo skipped"), "0 `leaf` calls"),
+            ("the leaf step with || true", RELEASE.replace('leaf x.exe --identity "$identity" --mode "$MODE"', 'leaf x.exe --identity "$identity" --mode "$MODE" || true'), "swallows a failure"),
+            ("the leaf step with continue-on-error", RELEASE.replace("      - name: leaf\n", "      - name: leaf\n        continue-on-error: true\n"), "continue-on-error"),
+            ("the leaf step with an if", RELEASE.replace("      - name: leaf\n", "      - name: leaf\n        if: false\n"), "always false"),
+            ("the leaf step after the bundle", RELEASE.replace("      - run: x/cargo-tauri.exe bundle\n", "").replace("      - name: leaf\n", "      - run: x/cargo-tauri.exe bundle\n      - name: leaf\n"), "after the first cargo-tauri"),
+            ("two leaf calls", RELEASE.replace("      - run: x/cargo-tauri.exe bundle\n", '      - run: python -I scripts/e7-verify-signatures.py leaf y.exe --identity i --mode "$MODE"\n      - run: x/cargo-tauri.exe bundle\n'), "2 `leaf` calls"),
+            ("the leaf step without pipefail", RELEASE.replace("          set -euo pipefail\n          python -I scripts/e7-verify-signatures.py leaf", "          python -I scripts/e7-verify-signatures.py leaf"), "lacks `set -euo pipefail`"),
+            ("if: false on assemble's verification", RELEASE.replace("      - name: Signatures reconciled with the ledgers, and every signature verified\n        if: env.SIGN == '1'", "      - name: Signatures reconciled with the ledgers, and every signature verified\n        if: false"), "always false"),
+            ("an `|| true` after the full verifier call", RELEASE.replace("--version \"$VERSION\" --signtool", "--version \"$VERSION\" || true --signtool"), "swallows a failure"),
+            ("SIGN 0 in assemble", RELEASE.replace(f"      {SIGN_LINE}", "      SIGN: '0'"), "SIGN line"),
+            ("the SIGN line missing from assemble", RELEASE.replace(f"    env:\n      {SIGN_LINE}\n", ""), "assemble job lacks the line"),
+            ("the verification step edited", RELEASE.replace("--signtool", "--signtool-x", 1), "verification step is not the committed text"),
+            ("the verification step removed", RELEASE.replace("every signature verified", "something", 1), "0 signature-verification steps"),
+            ("continue-on-error on an attest step", RELEASE.replace("      - uses: actions/attest@" + SHA40 + " # v4.2.2\n", "      - uses: actions/attest@" + SHA40 + " # v4.2.2\n        continue-on-error: true\n"), "continue-on-error"),
+            ("continue-on-error on the preflight job", RELEASE.replace("  preflight:\n", "  preflight:\n    continue-on-error: true\n"), "continue-on-error"),
+            ("set +e", RELEASE.replace("echo verified", "set +e"), "set +e"),
+            ("a retention not keyed on the mode", RELEASE.replace("  assemble:\n", "  assemble:\n    x: [retention-days: 3]\n").replace("    x: [retention-days: 3]\n", "    retention-days: 7\n"), "a retention that is not"),
+            ("a release retention of 14", RELEASE.replace("  assemble:\n", "  assemble:\n    retention-days: ${{ needs.preflight.outputs.mode == 'release' && 14 || 7 }}\n"), "a retention that is not"),
+            ("N4: for MODE in", RELEASE.replace("echo verified", "for MODE in release; do echo $MODE; done"), "assignment to mode/MODE"),
+            ("N4: ${MODE:=", RELEASE.replace("echo verified", "echo ${MODE:=release}"), "assignment to mode/MODE"),
+            ("N4: eval", RELEASE.replace("echo verified", 'eval "x=1"'), "assignment to mode/MODE"),
+        ]:
+            errs = rel(text)
+            check(f"{name} fails ({errs[0] if errs else 'no error'})", any(expect in e for e in errs))
+        check("a retention keyed on the mode passes",
+              rel(RELEASE.replace("  assemble:\n", "  assemble:\n    retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}\n")) == [])
         check("a reconcile call without --mode passes", rel(RELEASE) == [])
         check("the committed mode step and tag step are the ones the repository's release.yml has",
               all(step in (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")

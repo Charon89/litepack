@@ -81,7 +81,7 @@ The icons in `crates/lpk-gui/icons` are a generated placeholder (`icons/make-pla
   newer version are each refused; a `url` off the release prefix is refused before any download (the server sees
   only `latest.json`); with the check off, the server sees no request; and the check runs once a day and does not
   offer a skipped version.
-- **End to end (test 6, CI job `updater-e2e`).** Two test installers, N (0.0.1) and N+1 (0.0.2), built with the
+- **End to end (test 6, CI job `updater-e2e`).** Two test installers, N (the workspace version) and N+1 (0.0.2), built with the
   `update-e2e` feature and `tauri.update-e2e.conf.json` chained after `tauri.nsis.conf.json` (tauri-cli 2.12.4 takes
   `--config` more than once), hold a key pair the job generates with `tauri signer generate` and deletes at its end.
   N+1 is signed with `tauri signer sign --app-version 0.0.2` and served with `latest.json` from a Python server on
@@ -771,9 +771,11 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
    `repo:Charon89@46615932/litepack@1400796298:environment:release` (no wildcard, no second credential) and the signer role
    on the production profile only; the `release` environment's six secrets are set; for a final version the real updater
    key is committed (a final version fails `preflight` with the placeholder).
-4. **The owner tags the merge commit and pushes the tag** (`git tag v<version> <sha>`, `git push origin v<version>`; the
-   ruleset admits only the admin).
-5. **The run:** approve the `release` deployment in GitHub when `sign` waits. Read the `leaf` step's output (subject,
+4. **The owner pushes the tag, or the controller does at the owner's word,** on the merge commit (`git tag v<version> <sha>`,
+   `git push origin v<version>`; the ruleset admits only the admin).
+5. **The run:** before approving the `release` deployment, confirm the run is for `refs/tags/v<version>`, at the expected
+   merge commit, and that `preflight` printed `release checks passed` (a tag run uses the tagged commit's own `release.yml`:
+   the ruleset and your approval are the real gates). Then approve when `sign` waits. Read the `leaf` step's output (subject,
    issuer, EKUs, chain) and `assemble`'s `pinned root on N of N PEs` line. Then the draft: `draft`'s last step prints its
    check; open the draft in GitHub.
 6. **Verify the attestations locally:** `gh attestation verify <file> --repo Charon89/litepack` for an installer and a zip
@@ -783,9 +785,11 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
    add both to the draft.
 9. **Publish** the draft by hand; this workflow never does.
 
-**A failed tag run.** If the run made no attestation and no draft (it failed in `preflight`, `sign` or later, before
-`attest`), delete the tag on `origin` and push the same tag again at the corrected commit (the corrected commit is a new
-merge to `main`, tagged after it). If it made an attestation or a draft, the version is spent: delete the draft by hand
-and release the next `-rc.N` (or PATCH). A transient failure of one job is a `gh run rerun <id> --failed`, which keeps the
-tag and the approval. Never move a tag that has an attestation.
+**A failed tag run.** A version is spent once `sign` has uploaded anything. A failed tag run is never re-pushed: delete
+nothing and move no tag; the next attempt uses the next `-rc.N` (or PATCH). The owner may delete the failed run's
+artifacts (in a release run every artifact is kept one day only, `retention-days: 1`, because the draft release holds the
+assets; the other modes keep their longer retention). A transient failure of a single job that has uploaded nothing
+(a runner error) is `gh run rerun <id> --failed`, which keeps the tag and the approval. Never move a tag that has an
+attestation. A tag run uses the tagged commit's own `release.yml`, so the real gates are the repository ruleset and the
+owner's approval of the deployment, not the workflow text alone.
 
