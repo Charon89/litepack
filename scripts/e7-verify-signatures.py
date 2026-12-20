@@ -3,6 +3,7 @@ signed, on the signed list, timestamped, and signed by the pinned identity; no a
 
     python -I scripts/e7-verify-signatures.py <dir> --signed <signed.sha256> [--identity <json>] [--subject <DN>]
         [--issuer <DN>] [--eku <OID>] [--allow-nested <sha256> ...] [--allow-file <name> ...] [--allow-unpinned] [--version <v>] [--signtool <exe>] [--sevenzip <exe>]
+    python -I scripts/e7-verify-signatures.py leaf <signed PE> --identity <json> --mode rehearsal|release
     python -I scripts/e7-verify-signatures.py reconcile --signed <f> --ledger <label>=<f> ... --inputs <f> ...
         --asset <arch>=<installer> ... [--uninstaller <arch>=<sha256> ...]
     python -I scripts/e7-verify-signatures.py uninstaller-check <file> [--stub <NSIS stub>]
@@ -31,6 +32,14 @@ The installer itself is a PE and is checked the same way. A member that is itsel
 msix and appx, also with junk in front, tar, 7z, cab, OLE/msi, rar, gzip, bzip2, xz, lzma, zstd, wim, iso, an NSIS installer that is not an uninstaller) fails unless its SHA-256 is
 named by `--allow-nested`; an allowed one gets `signtool verify /pa` like a PE and is unpacked and checked in turn
 (three levels at most). One line per PE; every failure is printed and the exit is 1.
+
+`leaf` (E7-3 part 2b-2, early in the `sign` job): prints the signing certificate's subject, issuer, EKUs, built chain and
+embedded certificates (hashes), then compares them with the identity's pins (subject; issuer or `issuer_pattern`; the
+closed EKU set; `root_sha256`: release, the chain must END in it; rehearsal, it must be among the chain's or embedded
+certificates) and refuses the committed test root outside a rehearsal. No signtool, no trust: it reads the certificate
+only, so a wrong production pin fails before any installer is bundled. The identity files may also pin `root_sha256` and
+`issuer_pattern`; `check` then says `pinned root on N of M PEs` and fails at 0 (N3). `--mode selftest` refuses
+`--identity` and requires a self-issued leaf; release.yml may not name it (e7-preflight.py).
 
 `reconcile` (for `assemble`): every signature the signer made is accounted for. `--ledger label=file` names the
 signer's ledgers (`kind<TAB>pre<TAB>post<TAB>path`); a label `x64` or `arm64` is that architecture's bundle window and
@@ -179,7 +188,7 @@ CERT_SCRIPT = (
     "foreach ($b in ($env:LPK_VERIFY_EXTRA -split ';' | Where-Object { $_ })) { "
     "[void]$ch.ChainPolicy.ExtraStore.Add((New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (,[Convert]::FromBase64String($b)))) }; "
     "[void]$ch.Build($c); $top = $ch.ChainElements[$ch.ChainElements.Count - 1].Certificate; "
-    "$selfsigned = ($top.Subject -eq $top.Issuer); "
+    "$selfsigned = ($ch.ChainElements.Count -ge 2 -and $top.Subject -eq $top.Issuer); "
     "$sha = [System.Security.Cryptography.SHA256]::Create(); "
     "$chain = @($ch.ChainElements | ForEach-Object { ([BitConverter]::ToString($sha.ComputeHash($_.Certificate.RawData)) -replace '-', '').ToLowerInvariant() }) }; "
     "[pscustomobject]@{ Status = $s.Status.ToString(); "
@@ -296,8 +305,45 @@ def pinned_ekus(identity):
     return set(out)
 
 
+ROOT_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def identity_problems(info, identity, root_at_end=False):
+    """([problems], pinned root found?) of one signing certificate against an identity ({'subject', 'issuer' and/or
+    'issuer_pattern', 'ekus', 'root_sha256'}; an empty pin is not compared). The issuer pattern is a regular expression
+    that must match the whole normalised issuer DN (Microsoft rotates its numbered intermediates, so production pins
+    the pattern and the root). `root_sha256`: with `root_at_end` the built chain must END in that certificate (release),
+    otherwise it must be among the chain's or the embedded certificates (the rehearsal's untrusted test root)."""
+    problems = []
+    want = norm_dn(identity.get("subject", ""))
+    want_issuer = norm_dn(identity.get("issuer", ""))
+    pattern = identity.get("issuer_pattern") or ""
+    want_ekus = pinned_ekus(identity)
+    pin_root = (identity.get("root_sha256") or "").strip().lower()
+    if norm_dn(info.get("Subject")) != want:
+        problems.append(f"signed by {info.get('Subject')!r}, expected {identity.get('subject')!r}")
+    if want_issuer and norm_dn(info.get("Issuer")) != want_issuer:
+        problems.append(f"issued by {info.get('Issuer')!r}, expected {identity.get('issuer')!r}")
+    if pattern and not re.fullmatch(pattern, norm_dn(info.get("Issuer"))):
+        problems.append(f"issued by {info.get('Issuer')!r}, which does not match the pinned issuer pattern {pattern!r}")
+    got_ekus = set(info.get("Eku") or [])
+    if want_ekus and got_ekus != want_ekus:
+        problems.append(f"the certificate's EKUs differ from the pinned set: missing {sorted(want_ekus - got_ekus)}, "
+                        f"extra {sorted(got_ekus - want_ekus)}")
+    rooted = False
+    if pin_root:
+        chain = [c.lower() for c in (info.get("Chain") or [])]
+        found = set(chain) | {c.lower() for c in (info.get("Embedded") or [])}
+        rooted = bool(chain) and chain[-1] == pin_root if root_at_end else pin_root in found
+        if not rooted:
+            problems.append(f"the pinned root {pin_root} is "
+                            + ("not the end of its built chain" if root_at_end else "in neither its chain nor its embedded certificates"))
+    return problems, rooted
+
+
 def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset(), sevenzip=None, allow_unpinned=False,
-          extra_files=None, refuse_roots=frozenset(), require_roots=frozenset(), require_selfsigned=False):
+          extra_files=None, refuse_roots=frozenset(), require_roots=frozenset(), require_selfsigned=False,
+          mode=None, require_selfissued=False):
     """(lines, errors) over unpacked artefacts. `verify(path)` returns (rc, text) of signtool for one file,
     `certinfo(path)` the certificate's {'Subject', 'Issuer', 'Eku', 'Chain'}; `identity` is {'subject', 'issuer',
     'ekus'} (issuer and ekus may be empty: unpinned; the leaf's EKUs must equal the pinned set exactly); `allow` is the
@@ -306,7 +352,10 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
     name passes only with that content); `refuse_roots` is the SHA-256 of certificates that neither the built chain
     nor the file's own embedded certificates may contain; `require_roots` must be found on EVERY signed PE, in the
     chain or the embedded set (the rehearsal's positive control: it proves the detection sees the test root);
-    `require_selfsigned`: the built chain must end in a self-signed certificate (a partial chain fails)."""
+    `require_selfsigned`: the built chain must end in a self-signed certificate (a partial chain fails; a lone
+    self-signed leaf is not a chain: the script needs two elements); `mode` rehearsal or release requires the identity
+    to pin `root_sha256` (release: the built chain must end in it) and the output says `pinned root on N of M PEs`;
+    `require_selfissued` (the CI self-test): the leaf's Subject equals its Issuer."""
     lines, errors, cache = [], [], {}
     extra_files = dict(extra_files or {})
     refuse_roots = {r.lower() for r in refuse_roots}
@@ -317,7 +366,18 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
         return lines, ["the expected subject is not set (placeholder): pin it in scripts/signing-identity.json"]
     want_issuer = norm_dn(identity.get("issuer", ""))
     want_ekus = pinned_ekus(identity)
-    for what, v in (("issuer", want_issuer), ("eku", want_ekus)):
+    pin_root = (identity.get("root_sha256") or "").strip().lower()
+    if pin_root and not ROOT_RE.fullmatch(pin_root):
+        return lines, [f"root_sha256 {pin_root!r} is not 64 hex digits"]
+    if mode in ("rehearsal", "release") and not pin_root:
+        return lines, [f"the {mode} identity pins no root_sha256 (the SHA-256 of the root the leaf must chain to)"]
+    if identity.get("issuer_pattern"):
+        try:
+            re.compile(identity["issuer_pattern"])
+        except re.error as e:
+            return lines, [f"issuer_pattern is not a regular expression: {e}"]
+    rooted = 0
+    for what, v in (("issuer", want_issuer or identity.get("issuer_pattern")), ("eku", want_ekus)):
         if not v and not allow_unpinned:
             return lines, [f"the expected {what} is not pinned: fill scripts/signing-identity.json (for the EKUs: the "
                            f"leaf's full EKU list, which assemble prints before it verifies: the code signing OID "
@@ -381,14 +441,11 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
         if info is None:
             problems.append("no signing certificate")
         else:
-            if norm_dn(info.get("Subject")) != want:
-                problems.append(f"signed by {info.get('Subject')!r}, expected {identity.get('subject')!r}")
-            if want_issuer and norm_dn(info.get("Issuer")) != want_issuer:
-                problems.append(f"issued by {info.get('Issuer')!r}, expected {identity.get('issuer')!r}")
-            got_ekus = set(info.get("Eku") or [])
-            if want_ekus and got_ekus != want_ekus:
-                problems.append(f"the certificate's EKUs differ from the pinned set: missing {sorted(want_ekus - got_ekus)}, "
-                                f"extra {sorted(got_ekus - want_ekus)}")
+            more, hit_root = identity_problems(info, identity, mode == "release")
+            problems += more
+            rooted += hit_root
+            if require_selfissued and norm_dn(info.get("Subject")) != norm_dn(info.get("Issuer")):
+                problems.append("the CI self-test's leaf is not self-issued (Subject differs from Issuer)")
             found = set(c.lower() for c in (info.get("Chain") or []) + (info.get("Embedded") or []))
             hit = sorted(found & refuse_roots)
             if hit:
@@ -417,6 +474,10 @@ def check(artefacts, signed, identity, verify, certinfo, work, allow=frozenset()
     for h in sorted(set(allow) - seen_allowed):
         lines.append(f"note: the allowed nested archive {h} was not found")
     lines.append(f"{n} PEs and packages checked")
+    if pin_root:
+        lines.append(f"pinned root on {rooted} of {n} PEs ({'end of the built chain' if mode == 'release' else 'chain or embedded certificates'}): {pin_root}")
+        if rooted == 0:
+            errors.append(f"the pinned root {pin_root} was found on 0 of {n} PEs")
     return lines, errors
 
 
@@ -573,6 +634,40 @@ def fake_nsis(uninstaller):
     return bytes(stub) + flags.to_bytes(4, "little") + art.NSIS_MAGIC + bytes(64)
 
 
+def leaf_report(info, identity, mode):
+    """(lines, errors) of `leaf`: what the signing certificate says, then the comparison with the pins."""
+    lines = [f"Subject: {info.get('Subject')}", f"Issuer: {info.get('Issuer')}", "EKUs: " + ", ".join(info.get("Eku") or []),
+             "Chain (SHA-256, leaf first): " + " ".join(info.get("Chain") or []),
+             "Embedded (SHA-256): " + " ".join(info.get("Embedded") or [])]
+    pin_root = (identity.get("root_sha256") or "").strip().lower()
+    if not ROOT_RE.fullmatch(pin_root):
+        return lines, ["the identity pins no valid root_sha256"]
+    if not norm_dn(identity.get("subject", "")) or not pinned_ekus(identity) or not (identity.get("issuer") or identity.get("issuer_pattern")):
+        return lines, ["the identity leaves the subject, the issuer or the EKUs unpinned"]
+    errors, rooted = identity_problems(info, identity, mode == "release")
+    refused = {c.lower() for c in (info.get("Chain") or []) + (info.get("Embedded") or [])} & refused_roots(mode)
+    if refused:
+        errors.append(f"its chain or embedded certificates contain the refused (test) root {sorted(refused)[0]}")
+    if not errors:
+        lines.append(f"pinned root on 1 of 1 leaf: {pin_root}")
+    return lines, errors
+
+
+def leaf_main(argv):
+    ap = argparse.ArgumentParser(prog="leaf")
+    ap.add_argument("file")
+    ap.add_argument("--identity", required=True)
+    ap.add_argument("--mode", required=True, choices=("rehearsal", "release"))
+    a = ap.parse_args(argv)
+    try:
+        ident = json.loads(Path(a.identity).read_text(encoding="utf-8"))
+        info = cert_info(a.file)
+    except (Fail, OSError, json.JSONDecodeError) as e:
+        print(f"e7-verify-signatures: {e}", file=sys.stderr)
+        return 1
+    return report(*leaf_report(info, ident, a.mode))
+
+
 def pairs(items, what):
     out = {}
     for it in items or []:
@@ -599,6 +694,8 @@ def main(argv):
             return 1
         print("an NSIS uninstaller")
         return 0
+    if argv and argv[0] == "leaf":
+        return leaf_main(argv[1:])
     if argv and argv[0] == "fake-nsis":
         out = Path(argv[1])
         out.write_bytes(fake_nsis("--installer" not in argv[2:]))
@@ -651,6 +748,8 @@ def main(argv):
         ap.error("a folder and --signed (or --self-test)")
     if not a.mode:
         ap.error("--mode rehearsal|release is required")
+    if a.mode == "selftest" and a.identity:
+        ap.error("--mode selftest refuses --identity (the CI self-test's pins are flags; a release or rehearsal pins an identity)")
     try:
         ident = json.loads(Path(a.identity).read_text(encoding="utf-8")) if a.identity else {}
         for k in ("subject", "issuer"):
@@ -677,7 +776,7 @@ def main(argv):
                     for i, (p, arch, kind) in enumerate(found)]
             return report(*check(arts, signed, ident, lambda p: run_signtool(exe, p), cert_info, work / "verify",
                                  frozenset(a.allow_nested), a.sevenzip, a.allow_unpinned, extra, refuse, require,
-                                 a.mode == "release"))
+                                 a.mode == "release", a.mode, a.mode == "selftest"))
     except (Fail, OSError, zipfile.BadZipFile, json.JSONDecodeError) as e:
         print(f"e7-verify-signatures: {e}", file=sys.stderr)
         return 1
@@ -902,6 +1001,83 @@ def self_test():
         ok("refused_roots: the CI self-test refuses none", refused_roots("selftest") == frozenset())
         ok("refused_roots: a rehearsal refuses none", refused_roots("rehearsal") == frozenset())
         ok("refused_roots: any other mode refuses the committed test root", len(refused_roots("release")) == 1)
+        # E7-3 part 2b-2: the production identity's shape (a pinned root, an issuer pattern, the closed EKU set), proved
+        # with a synthetic chain: leaf, an intermediate, the root.
+        prod_root = "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270"
+        prod_ekus = ["1.3.6.1.4.1.311.97.1.0", "1.3.6.1.5.5.7.3.3", "1.3.6.1.4.1.311.97.1.2.3.4.5"]
+        prod = {"subject": "CN=Some Body, O=Some Body, C=CA", "ekus": prod_ekus, "root_sha256": prod_root,
+                "issuer_pattern": r"CN=Microsoft ID Verified CS (EOC|AOC) CA \d\d, O=Microsoft Corporation, C=US"}
+        prod_info = {"Subject": prod["subject"], "Issuer": "CN=Microsoft ID Verified CS EOC CA 04, O=Microsoft Corporation, C=US",
+                     "Eku": list(reversed(prod_ekus)), "Chain": ["aa" * 32, "bb" * 32, prod_root.upper()], "RootSelfSigned": True}
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = prod_info
+        lines, errors = run("prod-ok", full, signed, prod, mode="release", require_selfsigned=True, refuse_roots=frozenset({"ab" * 32}))
+        ok("check: the production identity passes (pattern, closed EKUs, chain ending in the pinned root), counted per PE",
+           errors == [] and any(l.startswith("pinned root on 2 of 2 PEs") for l in lines))
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**prod_info, "Issuer": "CN=Microsoft ID Verified CS AOC CA 03, O=Microsoft Corporation, C=US"}
+        lines, errors = run("prod-aoc", full, signed, prod, mode="release")
+        ok("check: the other numbered intermediate (AOC 03) matches the pattern", errors == [])
+        for what, bad in (("an unrelated CA", "CN=Evil CA, O=Microsoft Corporation, C=US"),
+                          ("a suffix after the pattern", "CN=Microsoft ID Verified CS EOC CA 04, O=Microsoft Corporation, C=US, OU=x"),
+                          ("a third letter group", "CN=Microsoft ID Verified CS XOC CA 04, O=Microsoft Corporation, C=US"),
+                          ("a one-digit number", "CN=Microsoft ID Verified CS EOC CA 4, O=Microsoft Corporation, C=US")):
+            infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**prod_info, "Issuer": bad}
+            lines, errors = run(f"prod-issuer-{what[:6]}", full, signed, prod, mode="release")
+            ok(f"check: {what} fails the issuer pattern", sum("issuer pattern" in e for e in errors) == 2)
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**prod_info, "Chain": ["aa" * 32, prod_root, "bb" * 32]}
+        lines, errors = run("prod-root-mid", full, signed, prod, mode="release")
+        ok("check: in release the pinned root must END the chain (mid-chain fails, on 0 of 2 PEs)",
+           sum("not the end of its built chain" in e for e in errors) == 2 and any("0 of 2 PEs" in e for e in errors))
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**prod_info, "Chain": ["aa" * 32, "bb" * 32, "cc" * 32]}
+        lines, errors = run("prod-other-root", full, signed, prod, mode="release")
+        ok("check: another root fails and N3 reports 0 PEs", any("found on 0 of 2 PEs" in e for e in errors))
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**prod_info, "Eku": prod_ekus + ["1.3.6.1.4.1.311.10.3.13"]}
+        lines, errors = run("prod-test-eku", full, signed, prod, mode="release")
+        ok("check: the Test profile's EKU is extra in production", sum("extra ['1.3.6.1.4.1.311.10.3.13']" in e for e in errors) == 2)
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = prod_info
+        lines, errors = run("prod-no-root-pin", full, signed, {k: v for k, v in prod.items() if k != "root_sha256"}, mode="release")
+        ok("check: a release or rehearsal identity without root_sha256 fails", len(errors) == 1 and "pins no root_sha256" in errors[0])
+        lines, errors = run("prod-bad-root-pin", full, signed, {**prod, "root_sha256": "12"}, mode="release")
+        ok("check: a root_sha256 that is not 64 hex fails", len(errors) == 1 and "64 hex" in errors[0])
+        lines, errors = run("prod-bad-pattern", full, signed, {**prod, "issuer_pattern": "("}, mode="release")
+        ok("check: an issuer_pattern that is not a regular expression fails", len(errors) == 1 and "regular expression" in errors[0])
+        lines, errors = run("prod-rehearsal-embedded", full, signed, prod, mode="rehearsal")
+        ok("check: in a rehearsal the pinned root may be anywhere in the chain or the embedded certificates", errors == [])
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**good_info, "Chain": ["aa" * 32, "bb" * 32]}
+        lines, errors = run("selfissued-ok", full, signed, mode="selftest", require_selfissued=True)
+        ok("check: the self-test's leaf is self-issued", errors == [])
+        infos[hashes["a.exe"]] = infos[hashes["b.exe"]] = {**good_info, "Issuer": "CN=Someone Else"}
+        lines, errors = run("selfissued-bad", full, signed, {**ident, "issuer": ""}, mode="selftest", require_selfissued=True, allow_unpinned=True)
+        ok("check: a leaf that is not self-issued fails in the self-test mode", sum("not self-issued" in e for e in errors) == 2)
+        infos[hashes["a.exe"]] = good_info
+        infos[hashes["b.exe"]] = good_info
+        for argv in (["x", "--signed", "y", "--identity", "z.json", "--mode", "selftest"],):
+            try:
+                main(argv)
+                refused = False
+            except SystemExit:
+                refused = True
+            ok("main: --mode selftest refuses --identity", refused)
+        lines, errors = leaf_report(prod_info, prod, "release")
+        ok("leaf: the production leaf passes and prints subject, issuer, EKUs and chain",
+           errors == [] and lines[0].startswith("Subject: ") and any(l.startswith("EKUs: ") for l in lines) and lines[-1].startswith("pinned root on 1 of 1"))
+        lines, errors = leaf_report({**prod_info, "Subject": "CN=Other"}, prod, "release")
+        ok("leaf: a wrong subject fails", len(errors) == 1 and "expected" in errors[0])
+        lines, errors = leaf_report({**prod_info, "Chain": ["aa" * 32, committed_test_root()]}, prod, "release")
+        ok("leaf: the committed test root is refused outside a rehearsal", any("refused (test) root" in e for e in errors))
+        lines, errors = leaf_report(prod_info, {**prod, "ekus": []}, "release")
+        ok("leaf: an identity with an empty pin fails", len(errors) == 1 and "unpinned" in errors[0])
+        lines, errors = leaf_report({**good_info, "Chain": [committed_test_root()], "Embedded": []}, {**ident, "root_sha256": committed_test_root()}, "rehearsal")
+        ok("leaf: the rehearsal's test root is the pinned one", errors == [])
+        for name in ("signing-identity.json", "signing-identity-rehearsal.json"):
+            idn = json.loads((HERE / name).read_text(encoding="utf-8"))
+            ok(f"{name}: subject, a 64-hex root, a closed EKU set and an issuer or pattern are all pinned",
+               bool(idn["subject"]) and bool(ROOT_RE.fullmatch(idn["root_sha256"])) and len(pinned_ekus(idn)) == 3
+               and bool(idn.get("issuer") or idn.get("issuer_pattern")))
+        prod_file = json.loads((HERE / "signing-identity.json").read_text(encoding="utf-8"))
+        reh_file = json.loads((HERE / "signing-identity-rehearsal.json").read_text(encoding="utf-8"))
+        ok("signing identities: production's root is not the test root, its EKUs lack the Test profile's, its pattern compiles",
+           prod_file["root_sha256"] != committed_test_root() and reh_file["root_sha256"] == committed_test_root()
+           and "1.3.6.1.4.1.311.10.3.13" not in prod_file["ekus"] and re.compile(prod_file["issuer_pattern"]).groups == 1)
         lines, errors = run("unpinned-ok", full, signed, unpinned, allow_unpinned=True)
         ok("check: --allow-unpinned passes with two notes", errors == [] and sum(l.startswith("note:") for l in lines) == 2)
         lines, errors = run("nosubject", full, signed, {"subject": "", "issuer": "", "eku": ""}, allow_unpinned=True)

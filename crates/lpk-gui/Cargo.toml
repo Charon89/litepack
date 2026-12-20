@@ -29,8 +29,8 @@ webdriver = []
 update-e2e = ["updater"]
 
 [dependencies]
-lpk-api = { path = "../lpk-api", version = "0.0.1" }
-lpk-gui-sys = { path = "../lpk-gui-sys", version = "0.0.1" }
+lpk-api = { path = "../lpk-api", version = "0.0.2-rc.1" }
+lpk-gui-sys = { path = "../lpk-gui-sys", version = "0.0.2-rc.1" }
 # Grant tokens: random, so that one window cannot guess another's.
 getrandom = "0.3.4"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -67,7 +67,7 @@ minisign = { version = "=0.9.1", default-features = false }
 
 [dev-dependencies]
 # E5-3's backend bound (tests/browse_memory.rs): E3-1's archive and the counting allocator.
-lpk-api = { path = "../lpk-api", version = "0.0.1", features = ["test-support"] }
+lpk-api = { path = "../lpk-api", version = "0.0.2-rc.1", features = ["test-support"] }
 tempfile = "3.27.0"
 # tests/deny_configs.rs compares crates/lpk-gui/deny.toml with deny.toml.
 toml = "1.1.6"

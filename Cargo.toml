@@ -26,7 +26,7 @@ members = [
 exclude = ["fuzz", "vendor", "workers"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2-rc.1"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/Charon89/litepack"

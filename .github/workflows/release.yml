@@ -6,8 +6,12 @@ name: Release
 # (scripts/e7-release-build.sh, through scripts/repro-build.sh), bundles both per-user NSIS installers from those very
 # binaries, and runs the ARM64 installer on both architectures: refused on x64, installed and uninstalled on ARM64. A
 # pull_request or push run signs nothing and publishes nothing: no release, no tag, no GitHub deployment target, no
-# stored credential, no OIDC token. A workflow_dispatch run signs in the `rehearsal` environment (only the `package`
-# job may request an OIDC token; the Azure login uses it, no stored secret); publishing is part 2b. Part 1c adds the
+# stored credential, no OIDC token. A workflow_dispatch run signs in the `rehearsal` environment (only the `sign`
+# job may use the Azure login's OIDC token, no stored secret). A push of a `v*` tag is the `release` mode (E7-3 part
+# 2b-2): the same signing job in the `release` environment (the owner's approval) with the production profile, then
+# the `attest` job (build provenance and SBOM attestations, no Azure access) and the `draft` job (a DRAFT GitHub
+# release with the seven assets and SHA256SUMS; nothing here publishes: the owner does, after E8-4 and the
+# inspection, docs/RELEASING.md "Releasing from a tag"). Part 1c adds the
 # release's assets: both zips per architecture beside the installers, SHA256SUMS, the notices finder and the
 # classification of every PE inside them (assemble), and a smoke run of the zips on both architectures (smoke-x64,
 # smoke-arm64). Part 1d adds one CycloneDX SBOM per shipped binary (made by the build jobs, packed by assemble into
@@ -38,6 +42,8 @@ on:
       - crates/lpk-gui/installer*.nsh
       - crates/lpk-gui/tauri*.conf.json
       - rust-toolchain.toml
+    # A tag push is the release (path filters are not evaluated for tags); the mode step admits only `v*`.
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -63,12 +69,17 @@ jobs:
       timestamp: ${{ steps.version.outputs.timestamp }}
       mode: ${{ steps.mode.outputs.mode }}
     steps:
+      # The whole history: the release check below asks whether the tagged commit is on main's first-parent line.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       # The mode, keyed once: every later signing choice (the `sign` job and its environment, the signing steps, the test
-      # root, the identity file) derives from this output alone, and no other job tests the event. unsigned: a push or a
-      # pull_request. rehearsal: a workflow_dispatch run on a branch (the `rehearsal` environment admits no tag). Part
-      # 2b-2 adds `release` for a `v*` tag; a tag can never resolve to `rehearsal`.
-      - name: The mode (unsigned | rehearsal)
+      # root, the identity file) derives from this output alone, and no other job tests the event. The ref is tested
+      # first. release: a push of a `v*` tag; a `v*` tag with any other event, or any other tag, stops here. Otherwise
+      # unsigned: a push or a pull_request; rehearsal: a workflow_dispatch run on a branch (the `rehearsal` environment
+      # admits no tag). A tag can never resolve to `rehearsal` and a branch can never resolve to `release`
+      # (scripts/e7-preflight.py runs this very step over a table of events and refs).
+      - name: The mode (unsigned | rehearsal | release)
         id: mode
         env:
           EVENT: ${{ github.event_name }}
@@ -76,12 +87,13 @@ jobs:
         run: |
           set -euo pipefail
           case "$REF" in
-            refs/tags/*) echo "no mode for a tag ref until part 2b-2 ($REF)"; exit 1 ;;
-          esac
-          case "$EVENT" in
-            push|pull_request) mode=unsigned ;;
-            workflow_dispatch) mode=rehearsal ;;
-            *) echo "no mode for the event $EVENT"; exit 1 ;;
+            refs/tags/v*) if [ "$EVENT" = push ]; then mode=release; else echo "a v* tag with the event $EVENT"; exit 1; fi ;;
+            refs/tags/*) echo "no mode for the tag $REF"; exit 1 ;;
+            *) case "$EVENT" in
+              push|pull_request) mode=unsigned ;;
+              workflow_dispatch) mode=rehearsal ;;
+              *) echo "no mode for the event $EVENT"; exit 1 ;;
+            esac ;;
           esac
           echo "mode: $mode (event $EVENT)"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -102,11 +114,28 @@ jobs:
           echo "timestamp=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
       - name: This workflow's pins and permissions
         run: python -I scripts/e7-preflight.py workflow .github/workflows/release.yml
+      # A v* tag only, in the first minute, before anything is built or signed: the tag is v<workspace version> (no build
+      # metadata), points at the commit this run built, that commit is on main's first-parent line, the production
+      # identity is pinned, and a final version has a real updater key.
+      - name: The release checks (a v* tag only)
+        if: steps.mode.outputs.mode == 'release'
+        env:
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -I scripts/e7-preflight.py release --ref "$REF" --version "$VERSION"
+          test "$(git rev-parse "$REF^{commit}")" = "$SHA"
+          git rev-list --first-parent origin/main > "$RUNNER_TEMP/main-first-parent.txt"
+          grep -Fxq "$SHA" "$RUNNER_TEMP/main-first-parent.txt" || { echo "$SHA is not on origin/main's first-parent history"; exit 1; }
+          echo "release checks passed: $REF is $SHA on main, version $VERSION"
 
   # tauri-cli, cargo-auditable and cargo-cyclonedx at the versions of scripts/release-tools.env, built once and handed
   # to every later job with their SHA-256 list; the list's own hash is this job's output, so a later job checks both.
   tools:
     name: build tools (windows-2025)
+    needs: [preflight]
     runs-on: windows-2025
     timeout-minutes: 60
     outputs:
@@ -167,7 +196,7 @@ jobs:
         with:
           name: tools
           path: ${{ runner.temp }}/tools/bin
-          retention-days: 3
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 3 }}
           if-no-files-found: error
 
   # The two build jobs: one script (scripts/e7-release-build.sh), two named jobs so that each can output the hash of
@@ -226,7 +255,7 @@ jobs:
         with:
           name: unsigned-x64
           path: ${{ runner.temp }}/unsigned-x64
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}
           if-no-files-found: error
 
   build-arm64:
@@ -282,7 +311,7 @@ jobs:
         with:
           name: unsigned-arm64
           path: ${{ runner.temp }}/unsigned-arm64
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}
           if-no-files-found: error
 
   # E7-3 part 2b-1: the one job with a cloud identity (`id-token: write`, the `rehearsal` environment), and the only
@@ -295,14 +324,15 @@ jobs:
   # and RUSTUP_AUTO_INSTALL=0 with CARGO_NET_OFFLINE=true make a missing toolchain or a fetch fail; cargo-tauri.exe is
   # the tools job's, called by path. `tauri bundle` runs `cargo metadata --no-deps --format-version 1` and, without
   # --target, `rustc -vV` (tauri-cli 2.12.4, crates/tauri-cli/src/interface/rust.rs); it compiles nothing. It runs only in
-  # `rehearsal` mode (part 2b-2 adds `release`): an unsigned run never reaches it.
+  # `rehearsal` mode (a branch dispatch) or the `release` mode (a v* tag, in the `release` environment, whose
+# deployment waits for the owner's approval): an unsigned run never reaches it.
   sign:
     name: sign and bundle (windows-2025)
     needs: [preflight, tools, build-x64, build-arm64]
-    if: ${{ needs.preflight.outputs.mode == 'rehearsal' }}
+    if: ${{ needs.preflight.outputs.mode == 'rehearsal' || needs.preflight.outputs.mode == 'release' }}
     runs-on: windows-2025
     timeout-minutes: 60
-    environment: ${{ needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}
+    environment: ${{ needs.preflight.outputs.mode == 'release' && 'release' || needs.preflight.outputs.mode == 'rehearsal' && 'rehearsal' || '' }}
     permissions:
       contents: read
       id-token: write
@@ -454,6 +484,20 @@ jobs:
             test "$(wc -l < "$dst/shipped.sha256")" = 6
             ls -la "$dst"
           done
+      # The early check (before any installer is bundled): the signing certificate of the first signed PE against the
+      # mode's pins (subject, issuer or issuer pattern, the closed EKU set, the root), printed in full. A wrong
+      # production pin fails here, with nothing uploaded and no installer made (this job uploads nothing before its end).
+      - name: The signing certificate against the pins (leaf, before the bundle)
+        env:
+          MODE: ${{ needs.preflight.outputs.mode }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            rehearsal) identity=scripts/signing-identity-rehearsal.json ;;
+            release) identity=scripts/signing-identity.json ;;
+            *) echo "no signing identity for the mode $MODE"; exit 1 ;;
+          esac
+          "$PY" -I scripts/e7-verify-signatures.py leaf "$T/signed-x64/lpk.exe" --identity "$identity" --mode "$MODE"
       # Both installers, bundled from the signed PEs with the signer as signCommand. The signer's bundle window is set on
       # this one command only (never through GITHUB_ENV): makensis's temporary files go to a private TEMP folder, which is
       # the window (the uninstaller is the one file the signer accepts there), the installer is accepted at its exact
@@ -570,19 +614,19 @@ jobs:
         with:
           name: signed-x64
           path: ${{ runner.temp }}/signed-x64
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-arm64
           path: ${{ runner.temp }}/signed-arm64
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: setups
           path: ${{ runner.temp }}/setups
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}
           if-no-files-found: error
 
   # Everything after the bundle, with no credential, no environment and read-only permissions. Unsigned mode (a push or
@@ -596,7 +640,7 @@ jobs:
   package:
     name: NSIS installers (windows-2025)
     needs: [preflight, tools, build-x64, build-arm64, sign]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.tools.result == 'success' && needs.build-x64.result == 'success' && needs.build-arm64.result == 'success' && ((needs.preflight.outputs.mode == 'unsigned' && needs.sign.result == 'skipped') || (needs.preflight.outputs.mode == 'rehearsal' && needs.sign.result == 'success')) }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.tools.result == 'success' && needs.build-x64.result == 'success' && needs.build-arm64.result == 'success' && ((needs.preflight.outputs.mode == 'unsigned' && needs.sign.result == 'skipped') || ((needs.preflight.outputs.mode == 'rehearsal' || needs.preflight.outputs.mode == 'release') && needs.sign.result == 'success')) }}
     runs-on: windows-2025
     timeout-minutes: 60
     outputs:
@@ -611,7 +655,7 @@ jobs:
       MSYS_NO_PATHCONV: "1"
       MSYS2_ARG_CONV_EXCL: "*"
       VERSION: ${{ needs.preflight.outputs.version }}
-      # 1 in a signing mode (rehearsal), 0 in unsigned mode: derived from the preflight job's mode alone.
+      # 1 in a signing mode (rehearsal or release), 0 in unsigned mode: derived from the preflight job's mode alone.
       SIGN: ${{ needs.preflight.outputs.mode != 'unsigned' && '1' || '0' }}
     defaults:
       run:
@@ -870,7 +914,7 @@ jobs:
         with:
           name: installers
           path: ${{ runner.temp }}/installers
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 7 }}
           if-no-files-found: error
 
   # The ARM64 installer on an x64 PC (as ci.yml's installer-arm64-refusal job runs the x64 one on ARM64): it exits
@@ -1022,6 +1066,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       sums: ${{ steps.sums.outputs.sha256 }}
+      subjects: ${{ steps.subjects.outputs.sha256 }}
     env:
       MSYS_NO_PATHCONV: "1"
       MSYS2_ARG_CONV_EXCL: "*"
@@ -1185,7 +1230,8 @@ jobs:
       # Part 1's two checks. reconcile: every signature the signer made is accounted for (both ledgers, intents included,
       # the installers' and the uninstallers' post-hashes equal to what is in the release assets). The verifier: every PE
       # of every asset on the signed list, signtool /pa /v /tw /all, one signature, the pinned identity of the mode
-      # (scripts/signing-identity-rehearsal.json here: subject, issuer and EKU, none left unpinned), no hidden archive.
+      # (scripts/signing-identity-rehearsal.json in a rehearsal, scripts/signing-identity.json in a release: subject, issuer
+      # or issuer pattern, the closed EKU set and the root, none left unpinned), no hidden archive.
       - name: Signatures reconciled with the ledgers, and every signature verified
         if: env.SIGN == '1'
         env:
@@ -1255,7 +1301,36 @@ jobs:
         with:
           name: release-assets
           path: ${{ runner.temp }}/assets
-          retention-days: 14
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 14 }}
+          if-no-files-found: error
+      # The attestation subjects (release mode): the seven assets and SHA256SUMS (the files the draft carries) and the
+      # twelve signed PEs by their architecture-qualified names, one list in sha256sum's format, its hash a job output;
+      # the `attest` job checks it. Not in the assets folder: the release holds exactly the expected names.
+      - name: The attestation subjects (release mode)
+        id: subjects
+        if: needs.preflight.outputs.mode == 'release'
+        run: |
+          set -euo pipefail
+          mkdir -p "$T/attest"
+          out="$T/attest/attest-subjects.sha256"
+          (cd "$T/assets" && sha256sum -- * | LC_ALL=C sort -k2) > "$out"
+          test "$(wc -l < "$out")" = 8
+          for arch in x64 arm64; do
+            test "$(wc -l < "$T/signed-$arch/shipped.sha256")" = 6
+            while read -r hash file; do
+              echo "$hash  $arch/${file#\*}" >> "$out"
+            done < "$T/signed-$arch/shipped.sha256"
+          done
+          test "$(wc -l < "$out")" = 20
+          test "$(cut -d ' ' -f 1 "$out" | sort -u | wc -l)" = 20 || { echo "two subjects share a digest"; exit 1; }
+          cat "$out"
+          echo "sha256=$(sha256sum "$out" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.preflight.outputs.mode == 'release'
+        with:
+          name: attest-subjects
+          path: ${{ runner.temp }}/attest
+          retention-days: ${{ needs.preflight.outputs.mode == 'release' && 1 || 14 }}
           if-no-files-found: error
 
   # The zips on each architecture, as a user gets them: SHA256SUMS checked, then from the CLI zip every PE at the
@@ -2079,3 +2154,195 @@ jobs:
         run: |
           if [ -s "$SNAP/verdicts" ]; then cat "$SNAP/verdicts"; exit 1; fi
           echo "verify $ARCH: the portable copy run, then installed, used and uninstalled, with nothing left but the allowed entries"
+
+  # E8-6's attestation half (E7-3 part 2b-2), release mode only, after every verify and smoke job: one provenance
+  # attestation over the twelve signed PEs, the seven assets and SHA256SUMS (assemble's attest-subjects.sha256), and one
+  # SBOM attestation per signed PE (the build job's CycloneDX SBOM of that binary). It has no environment and no
+  # secret, and reads nothing it could sign with: its OIDC subject ends in the tag ref, not in `environment:release`,
+  # so the Azure federated credential (an exact match on the environment subject) refuses it. `actions/attest` runs
+  # here and nowhere else; `gh attestation verify <file> --repo Charon89/litepack` checks a download (docs/RELEASING.md).
+  attest:
+    name: attestations (ubuntu-24.04)
+    needs: [preflight, build-x64, build-arm64, assemble, smoke-x64, smoke-arm64, verify-x64, verify-arm64, install-arm64, refuse-arm64-on-x64]
+    if: ${{ !cancelled() && needs.preflight.outputs.mode == 'release' && needs.preflight.result == 'success' && needs.build-x64.result == 'success' && needs.build-arm64.result == 'success' && needs.assemble.result == 'success' && needs.smoke-x64.result == 'success' && needs.smoke-arm64.result == 'success' && needs.verify-x64.result == 'success' && needs.verify-arm64.result == 'success' && needs.install-arm64.result == 'success' && needs.refuse-arm64-on-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: attest-subjects
+          path: ${{ runner.temp }}/attest
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: unsigned-x64
+          path: ${{ runner.temp }}/unsigned-x64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: unsigned-arm64
+          path: ${{ runner.temp }}/unsigned-arm64
+      - name: Check the subjects and the SBOMs against the jobs' outputs, and write the twelve digests
+        id: digests
+        env:
+          SUBJECTS: ${{ needs.assemble.outputs.subjects }}
+          X64_SBOMS: ${{ needs.build-x64.outputs.sboms }}
+          ARM64_SBOMS: ${{ needs.build-arm64.outputs.sboms }}
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP"
+          check() {
+            local dir="$1" list="$2" want="$3"
+            test -n "$want" || { echo "no expected hash for $dir/$list"; exit 1; }
+            got="$(sha256sum "$dir/$list" | cut -d ' ' -f 1)"
+            test "$got" = "$want" || { echo "$dir/$list: $got, the job's output is $want"; exit 1; }
+          }
+          check "$T/attest" attest-subjects.sha256 "$SUBJECTS"
+          check "$T/unsigned-x64" sboms.sha256 "$X64_SBOMS"
+          check "$T/unsigned-arm64" sboms.sha256 "$ARM64_SBOMS"
+          (cd "$T/unsigned-x64" && sha256sum -c sboms.sha256)
+          (cd "$T/unsigned-arm64" && sha256sum -c sboms.sha256)
+          test "$(wc -l < "$T/attest/attest-subjects.sha256")" = 20
+          n=0
+          for arch in x64 arm64; do
+            for b in lpk lpk-check lpk-worker lpk-worker-libarchive lpk_shell lpk-gui; do
+              case "$b" in lpk_shell) f="$b.dll" ;; *) f="$b.exe" ;; esac
+              h="$(grep -E "^[0-9a-f]{64}  $arch/$f$" "$T/attest/attest-subjects.sha256" | cut -d ' ' -f 1)"
+              test "$(printf '%s' "$h" | wc -c)" = 64 || { echo "no single subject $arch/$f"; exit 1; }
+              test -f "$T/unsigned-$arch/sboms/$b.cdx.json" || { echo "no SBOM for $arch/$b"; exit 1; }
+              echo "${arch}_${b}=sha256:$h" >> "$GITHUB_OUTPUT"
+              n=$((n + 1))
+            done
+          done
+          test "$n" = 12
+      - name: Provenance of the assets, SHA256SUMS and the twelve signed PEs
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/attest/attest-subjects.sha256
+      - name: SBOM of x64/lpk.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: x64/lpk.exe
+          subject-digest: ${{ steps.digests.outputs.x64_lpk }}
+          sbom-path: ${{ runner.temp }}/unsigned-x64/sboms/lpk.cdx.json
+      - name: SBOM of x64/lpk-check.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: x64/lpk-check.exe
+          subject-digest: ${{ steps.digests.outputs.x64_lpk-check }}
+          sbom-path: ${{ runner.temp }}/unsigned-x64/sboms/lpk-check.cdx.json
+      - name: SBOM of x64/lpk-worker.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: x64/lpk-worker.exe
+          subject-digest: ${{ steps.digests.outputs.x64_lpk-worker }}
+          sbom-path: ${{ runner.temp }}/unsigned-x64/sboms/lpk-worker.cdx.json
+      - name: SBOM of x64/lpk-worker-libarchive.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: x64/lpk-worker-libarchive.exe
+          subject-digest: ${{ steps.digests.outputs.x64_lpk-worker-libarchive }}
+          sbom-path: ${{ runner.temp }}/unsigned-x64/sboms/lpk-worker-libarchive.cdx.json
+      - name: SBOM of x64/lpk_shell.dll
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: x64/lpk_shell.dll
+          subject-digest: ${{ steps.digests.outputs.x64_lpk_shell }}
+          sbom-path: ${{ runner.temp }}/unsigned-x64/sboms/lpk_shell.cdx.json
+      - name: SBOM of x64/lpk-gui.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: x64/lpk-gui.exe
+          subject-digest: ${{ steps.digests.outputs.x64_lpk-gui }}
+          sbom-path: ${{ runner.temp }}/unsigned-x64/sboms/lpk-gui.cdx.json
+      - name: SBOM of arm64/lpk.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: arm64/lpk.exe
+          subject-digest: ${{ steps.digests.outputs.arm64_lpk }}
+          sbom-path: ${{ runner.temp }}/unsigned-arm64/sboms/lpk.cdx.json
+      - name: SBOM of arm64/lpk-check.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: arm64/lpk-check.exe
+          subject-digest: ${{ steps.digests.outputs.arm64_lpk-check }}
+          sbom-path: ${{ runner.temp }}/unsigned-arm64/sboms/lpk-check.cdx.json
+      - name: SBOM of arm64/lpk-worker.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: arm64/lpk-worker.exe
+          subject-digest: ${{ steps.digests.outputs.arm64_lpk-worker }}
+          sbom-path: ${{ runner.temp }}/unsigned-arm64/sboms/lpk-worker.cdx.json
+      - name: SBOM of arm64/lpk-worker-libarchive.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: arm64/lpk-worker-libarchive.exe
+          subject-digest: ${{ steps.digests.outputs.arm64_lpk-worker-libarchive }}
+          sbom-path: ${{ runner.temp }}/unsigned-arm64/sboms/lpk-worker-libarchive.cdx.json
+      - name: SBOM of arm64/lpk_shell.dll
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: arm64/lpk_shell.dll
+          subject-digest: ${{ steps.digests.outputs.arm64_lpk_shell }}
+          sbom-path: ${{ runner.temp }}/unsigned-arm64/sboms/lpk_shell.cdx.json
+      - name: SBOM of arm64/lpk-gui.exe
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: arm64/lpk-gui.exe
+          subject-digest: ${{ steps.digests.outputs.arm64_lpk-gui }}
+          sbom-path: ${{ runner.temp }}/unsigned-arm64/sboms/lpk-gui.cdx.json
+
+  # E7-2 part 2 (E7-3 part 2b-2): the DRAFT release, release mode only, after every check and the attestations. The
+  # only job with `contents: write`; no environment, no secret, no OIDC token. It creates a draft (never published:
+  # `gh release create --draft`, no edit, upload or publish anywhere; scripts/e7-preflight.py refuses them) of the
+  # tag, a pre-release when the version has a `-`, never `latest`, from the very files `assemble` checked, then reads
+  # it back (scripts/e7-assets.py draft-check). The owner inspects the draft and publishes it by hand.
+  draft:
+    name: draft release (ubuntu-24.04)
+    needs: [preflight, assemble, smoke-x64, smoke-arm64, verify-x64, verify-arm64, install-arm64, refuse-arm64-on-x64, attest]
+    if: ${{ !cancelled() && needs.preflight.outputs.mode == 'release' && needs.preflight.result == 'success' && needs.assemble.result == 'success' && needs.smoke-x64.result == 'success' && needs.smoke-arm64.result == 'success' && needs.verify-x64.result == 'success' && needs.verify-arm64.result == 'success' && needs.install-arm64.result == 'success' && needs.refuse-arm64-on-x64.result == 'success' && needs.attest.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SUMS: ${{ needs.assemble.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+      - name: The assets against assemble's SHA256SUMS hash, SHA256SUMS and the expected names
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/assets"
+          test -n "$SUMS"
+          test "$(sha256sum "$A/SHA256SUMS" | cut -d ' ' -f 1)" = "$SUMS" || { echo "SHA256SUMS is not assemble's"; exit 1; }
+          (cd "$A" && sha256sum -c SHA256SUMS)
+          python3 -I scripts/e7-assets.py check --version "$VERSION" "$A"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/assets"
+          flags=(--draft --verify-tag --latest=false)
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          printf 'LitePack %s\n\nA draft, made by the Release workflow from the tag v%s. Nothing here is published: the owner publishes after the checks of docs/RELEASING.md. Verify a download with: gh attestation verify <file> --repo Charon89/litepack\n' "$VERSION" "$VERSION" > "$RUNNER_TEMP/notes.md"
+          python3 -I scripts/e7-assets.py expected --version "$VERSION" > "$RUNNER_TEMP/names.txt"
+          mapfile -t files < <(sed "s#^#$A/#" "$RUNNER_TEMP/names.txt")
+          test "${#files[@]}" = 7
+          gh release create "v$VERSION" "${flags[@]}" --title "LitePack $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}" "$A/SHA256SUMS"
+      - name: The draft, read back
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
+          python3 -I scripts/e7-assets.py draft-check --version "$VERSION" "$RUNNER_TEMP/release.json"

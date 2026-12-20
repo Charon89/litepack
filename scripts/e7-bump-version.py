@@ -10,9 +10,18 @@ every manifest is parsed again to prove none is left at <old>. The caller then r
 --offline` in both workspaces. Edits files in place: run it only on a disposable checkout.
 
     python -I scripts/e7-bump-version.py <old> <new> [<repository root>]
+    python -I scripts/e7-bump-version.py release <new> [<repository root>]
     python -I scripts/e7-bump-version.py --self-test
+
+`release <new>` (E7-3 part 2b-2, a real version bump in a pull request, not a disposable checkout): the same edit with
+<old> read from the root Cargo.toml's `[workspace.package] version`, plus the two files the CI form leaves alone:
+crates/lpk-gui/tauri.conf.json's top-level `"version"` and the NSIS overlay's (crates/lpk-gui/tauri.nsis.conf.json)
+`shell/<old>/` destination, which becomes `shell/<new>/`. <new> must be `MAJOR.MINOR.PATCH` or
+`MAJOR.MINOR.PATCH-rc.N`. The caller then runs `cargo update --workspace --offline` in both workspaces and
+`python -I scripts/e7-preflight.py version`.
 """
 
+import json
 import re
 import sys
 import tempfile
@@ -129,6 +138,34 @@ def bump(root, old, new):
     return total
 
 
+RELEASE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-rc\.\d+)?$")
+
+
+def release(root, new):
+    """The real bump: bump() plus tauri.conf.json's version and the overlay's shell folder. Returns <old>."""
+    root = Path(root)
+    if not RELEASE_VERSION_RE.fullmatch(new):
+        raise SystemExit(f"{new!r} is not MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N")
+    old = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    if old == new:
+        raise SystemExit(f"the workspace is already at {new}")
+    conf = root / "crates" / "lpk-gui" / "tauri.conf.json"
+    nsis = root / "crates" / "lpk-gui" / "tauri.nsis.conf.json"
+    conf_text = conf.read_text(encoding="utf-8")
+    nsis_text = nsis.read_text(encoding="utf-8")
+    line = re.compile(r'^(\s*"version"\s*:\s*)"' + re.escape(old) + '"', re.M)
+    if len(line.findall(conf_text)) != 1:
+        raise SystemExit(f"{conf}: expected exactly one `\"version\": \"{old}\"`")
+    shell = f"shell/{old}/lpk_shell.dll"
+    if nsis_text.count(shell) != 1:
+        raise SystemExit(f"{nsis}: expected exactly one {shell}")
+    bump(root, old, new)
+    conf.write_text(line.sub(lambda m: f'{m.group(1)}"{new}"', conf_text, count=1), encoding="utf-8", newline="")
+    nsis.write_text(nsis_text.replace(shell, f"shell/{new}/lpk_shell.dll"), encoding="utf-8", newline="")
+    print(f"crates/lpk-gui/tauri.conf.json and tauri.nsis.conf.json moved to {new}")
+    return old
+
+
 def self_test():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -159,12 +196,29 @@ def self_test():
         assert v["package"]["version"] == "0.0.1"
         ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
         assert ws["workspace"]["package"]["version"] == "0.0.2"
+        # release: the two extra files move too, and a bad version or a missing destination refuses.
+        (root / "crates" / "lpk-gui").mkdir(parents=True)
+        (root / "crates" / "lpk-gui" / "tauri.conf.json").write_text('{\n  "version": "0.0.2",\n  "x": {"version": "0.0.2"}\n}\n', encoding="utf-8")
+        (root / "crates" / "lpk-gui" / "tauri.nsis.conf.json").write_text('{"a": "shell/0.0.2/lpk_shell.dll"}\n', encoding="utf-8")
+        assert release(root, "0.0.3-rc.1") == "0.0.2"
+        assert json.loads((root / "crates/lpk-gui/tauri.conf.json").read_text(encoding="utf-8")) == {"version": "0.0.3-rc.1", "x": {"version": "0.0.2"}}
+        assert "shell/0.0.3-rc.1/lpk_shell.dll" in (root / "crates/lpk-gui/tauri.nsis.conf.json").read_text(encoding="utf-8")
+        assert tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"] == "0.0.3-rc.1"
+        for bad in ("1.0", "0.0.4-beta.1", "0.0.4+build", "0.0.3-rc.1"):
+            try:
+                release(root, bad)
+            except SystemExit:
+                continue
+            raise AssertionError(f"release accepted {bad}")
     print("e7-bump-version self-test: ok")
 
 
 def main(argv):
     if argv == ["--self-test"]:
         self_test()
+        return 0
+    if argv and argv[0] == "release" and len(argv) in (2, 3):
+        release(argv[2] if len(argv) == 3 else ".", argv[1])
         return 0
     if len(argv) not in (2, 3):
         print(__doc__, file=sys.stderr)

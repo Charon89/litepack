@@ -1,10 +1,11 @@
 {
-  "_note": "REHEARSAL pins (Public Trust Test profile), read from the leaf certificate of runs 50614098519 and 50619137555 on 2026-12-20. ekus is the CLOSED set of the leaf's EKUs: the verifier requires the leaf's EKUs to equal it exactly (no missing, no extra). The third is the profile's own EKU, unique to the certificate profile (Microsoft Learn, Artifact Signing certificate management); the Public Trust Test profile is not documented, so these three are what it was observed to carry.",
+  "_note": "REHEARSAL pins (Public Trust Test profile), read from the leaf certificate of runs 50614098519 and 50619137555 on 2026-12-20. ekus is the CLOSED set of the leaf's EKUs: the verifier requires the leaf's EKUs to equal it exactly (no missing, no extra). The third is the profile's own EKU, unique to the certificate profile (Microsoft Learn, Artifact Signing certificate management); the Public Trust Test profile is not documented, so these three are what it was observed to carry. root_sha256 is the committed test root (REHEARSAL_TEST_ROOT_SHA256 of scripts/release-identity.env); the verifier requires it on every PE of a rehearsal and the early `leaf` check of the sign job prints and compares it.",
   "subject": "CN=Dmytro Andriushchenko(TEST ONLY), O=Dmytro Andriushchenko, L=Richmond Hill, S=on, C=CA",
   "issuer": "CN=Microsoft Developer ID Test CS EOC CA 01, O=Microsoft Corporation, C=US",
   "ekus": [
     "1.3.6.1.5.5.7.3.3",
     "1.3.6.1.4.1.311.10.3.13",
     "1.3.6.1.4.1.311.97.1.2.783010709.333268796.212139747.506250542"
-  ]
+  ],
+  "root_sha256": "41c1fd9b83c54731c84375c07ec2585b61d032961d9c578c1784fca0e3c59f6e"
 }

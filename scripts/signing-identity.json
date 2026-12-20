@@ -1,6 +1,11 @@
 {
-  "_note": "PRODUCTION pins, part 2b. Nothing has been signed with the production profile yet, so the full subject DN, the issuer and the EKUs are not known and are not invented here: they are pinned after the first production signing, from the certificate that assemble prints before it verifies (subject, issuer, every EKU). ekus is the CLOSED set the leaf must carry exactly: expected 1.3.6.1.5.5.7.3.3 (code signing), 1.3.6.1.4.1.311.97.1.0 (the Public Trust marker) and the profile's own 1.3.6.1.4.1.311.97.* OID (unique to the certificate profile, the same for every certificate of that profile; Microsoft Learn, Artifact Signing certificate management). 1.3.6.1.4.1.311.10.3.13 is deliberately not expected: Microsoft's documentation does not say Public Trust leaves carry it (only the Test profile was observed to). While a field is empty the verifier fails on it (the subject always; issuer and EKUs unless --allow-unpinned is named). The rehearsal's pins are in scripts/signing-identity-rehearsal.json.",
-  "subject": "",
-  "issuer": "",
-  "ekus": []
+  "_note": "PRODUCTION pins (Artifact Signing, Public Trust), E7-3 part 2b-2. subject, ekus and the root come from the production certificate profile's certificate list in the Azure portal (read by the controller on 2026-12-20, calibrated against the test profile, whose portal list equals the rehearsal leaf's exactly); root_sha256 is the SHA-256 of Microsoft Identity Verification Root Certificate Authority 2020, recomputed from the certificate itself. ekus is the CLOSED set the leaf must carry exactly (no 1.3.6.1.4.1.311.10.3.13 in production: only the Test profile carries it). issuer_pattern replaces one exact issuer DN because Microsoft rotates the intermediates (EOC and AOC CAs, numbered); with root_sha256 (the chain must END in that root, built from the certificates the signature embeds) it is not weaker than an exact DN. The rehearsal's pins are in scripts/signing-identity-rehearsal.json.",
+  "subject": "CN=Dmytro Andriushchenko, O=Dmytro Andriushchenko, L=Richmond Hill, S=on, C=CA",
+  "issuer_pattern": "CN=Microsoft ID Verified CS (EOC|AOC) CA \\d\\d, O=Microsoft Corporation, C=US",
+  "root_sha256": "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270",
+  "ekus": [
+    "1.3.6.1.4.1.311.97.1.0",
+    "1.3.6.1.5.5.7.3.3",
+    "1.3.6.1.4.1.311.97.247680047.880209517.991748541.409020338"
+  ]
 }

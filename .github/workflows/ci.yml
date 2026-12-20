@@ -516,7 +516,7 @@ jobs:
 
   # E7-5 part 1: the per-user NSIS installer (route C, no sparse package; R303 to R308), built only here through the
   # overlay crates/lpk-gui/tauri.nsis.conf.json (the default build stays unbundled), at the workspace's version N and
-  # at N+1 (0.0.2); installed, smoke-run, upgraded while bin\lpk.exe runs, uninstalled, with the residue diffs.
+  # at N+1 (N's patch bumped); installed, smoke-run, upgraded while bin\lpk.exe runs, uninstalled, with the residue diffs.
   installer:
     name: installer (windows-2025)
     timeout-minutes: 120
@@ -561,6 +561,13 @@ jobs:
           cargo build --release --locked -p lpk-cli -p lpk-check -p lpk-worker-libarchive -p lpk-shell
           (cd workers && cargo build --release --locked)
           ls -la target/release/*.exe target/release/*.dll
+      - name: N, the workspace version (scripts/e7-preflight.py version), for the checks below
+        run: |
+          n="$(python -I scripts/e7-preflight.py version | sed -n 's/^version: //p')"
+          test -n "$n"
+          echo "N=$n" >> "$GITHUB_ENV"
+          # N+1: the patch bumped, any pre-release dropped (0.0.2-rc.1 -> 0.0.3, 0.0.2 -> 0.0.3): newer than N by semver.
+          echo "N1=$(python -I -c "import sys; a, b, c = sys.argv[1].split('-')[0].split('.'); print(f'{a}.{b}.{int(c) + 1}')" "$n")" >> "$GITHUB_ENV"
       - name: Build the installers N and N+1 through the overlay
         working-directory: crates/lpk-gui
         run: |
@@ -572,16 +579,16 @@ jobs:
           python -I -c "
           import json
           c = json.load(open('tauri.nsis.conf.json'))
-          c['version'] = '0.0.2'
+          c['version'] = '$N1'
           r = c['bundle']['resources']
           for k, v in list(r.items()):
               if v.startswith('shell/'):
-                  r[k] = 'shell/0.0.2/lpk_shell.dll'
+                  r[k] = 'shell/$N1/lpk_shell.dll'
           json.dump(c, open('$SETUP/next.conf.json', 'w'), indent=2)
           "
-          # N+1 entirely at 0.0.2 (R329): the workspaces' version too, so every binary differs from N's and the
+          # N+1 entirely at $N1 (R329): the workspaces' version too, so every binary differs from N's and the
           # upgrade's overwrite of a running bin\lpk.exe is visible in the hashes.
-          (cd ../.. && python -I scripts/e7-bump-version.py 0.0.1 0.0.2 \
+          (cd ../.. && python -I scripts/e7-bump-version.py "$N" "$N1" \
             && cargo update --workspace --offline && (cd workers && cargo update --workspace --offline))
           (cd ../.. && cargo build --release --locked -p lpk-cli -p lpk-check -p lpk-worker-libarchive -p lpk-shell \
             && (cd workers && cargo build --release --locked))
@@ -614,11 +621,11 @@ jobs:
           "$SETUP/N-setup.exe" /S
           ls -laR "$INST"
           for f in lpk-gui.exe uninstall.exe THIRD-PARTY-NOTICES LICENSE-APACHE LICENSE-MIT bin/lpk.exe \
-            bin/lpk-check.exe bin/lpk-worker.exe bin/lpk-worker-libarchive.exe shell/0.0.1/lpk_shell.dll; do
+            bin/lpk-check.exe bin/lpk-worker.exe bin/lpk-worker-libarchive.exe shell/$N/lpk_shell.dll; do
             test -f "$INST/$f" || { echo "missing: $f"; exit 1; }
           done
           cmp THIRD-PARTY-NOTICES "$INST/THIRD-PARTY-NOTICES"
-          python -I scripts/e7-installer-check.py installed "$INST" 0.0.1
+          python -I scripts/e7-installer-check.py installed "$INST" "$N"
       - name: The installed GUI opens a .lpk and a .zip (the worker from bin\ makes the profile)
         run: |
           for i in 1 2 3; do echo "file $i" > "$W/in/sub/f$i.txt"; done
@@ -720,7 +727,7 @@ jobs:
           test "$t_rc" -eq 0 || { echo "the running lpk.exe's archive does not test as valid"; exit 1; }
           echo "the running lpk.exe's archive tests as valid with N+1's lpk.exe"
           rm -f "$W/big.txt" "$W/big.lpk"
-          python -I scripts/e7-installer-check.py installed "$INST" 0.0.2
+          python -I scripts/e7-installer-check.py installed "$INST" "$N1"
       - name: Uninstall silently, then the residue against the first snapshot (profile not allowed)
         run: |
           "$INST/uninstall.exe" /S
@@ -747,7 +754,7 @@ jobs:
       # and runs them as the next logon would.
       - name: A held shell DLL at uninstall - the RunOnce commands, then a reinstall cancelling them
         run: |
-          dll="$INST/shell/0.0.1/lpk_shell.dll"
+          dll="$INST/shell/$N/lpk_shell.dll"
           hold() { python -I -c "import sys, time; f = open(sys.argv[1], 'rb'); print('held', flush=True); time.sleep(900)" "$dll" & holder=$!; sleep 2; }
           for part in logon reinstall; do
             "$SETUP/N-setup.exe" /S
@@ -822,7 +829,7 @@ jobs:
           python -I -c "
           import os, shutil, subprocess, sys
           src, d = sys.argv[1], sys.argv[2]
-          for args in ([r'shell\0.0.1\lpk_shell.dll', r'bin\lpk*.exe.old-*'], [r'bin\lpk*.exe.old-*'],
+          for args in ([os.path.join('shell', os.environ['N'], 'lpk_shell.dll'), r'bin\lpk*.exe.old-*'], [r'bin\lpk*.exe.old-*'],
                        [r'bin\lpk.exe.old-1']):
               shutil.rmtree(d, ignore_errors=True)
               os.makedirs(os.path.join(d, 'bin'))
@@ -910,7 +917,14 @@ jobs:
         run: |
           cargo build --release --locked -p lpk-cli -p lpk-check -p lpk-worker-libarchive -p lpk-shell
           (cd workers && cargo build --release --locked)
-      - name: Build the test installers N (0.0.1) and N+1 (0.0.2), feature update-e2e, both overlays chained
+      - name: N, the workspace version (scripts/e7-preflight.py version), for the checks below
+        run: |
+          n="$(python -I scripts/e7-preflight.py version | sed -n 's/^version: //p')"
+          test -n "$n"
+          echo "N=$n" >> "$GITHUB_ENV"
+          # N+1: the patch bumped, any pre-release dropped (0.0.2-rc.1 -> 0.0.3, 0.0.2 -> 0.0.3): newer than N by semver.
+          echo "N1=$(python -I -c "import sys; a, b, c = sys.argv[1].split('-')[0].split('.'); print(f'{a}.{b}.{int(c) + 1}')" "$n")" >> "$GITHUB_ENV"
+      - name: Build the test installers N and N+1 (0.0.2), feature update-e2e, both overlays chained
         working-directory: crates/lpk-gui
         run: |
           mkdir -p "$SETUP"
@@ -927,7 +941,7 @@ jobs:
                   r[k] = 'shell/0.0.2/lpk_shell.dll'
           json.dump(c, open('$SETUP/next.conf.json', 'w'), indent=2)
           "
-          (cd ../.. && python -I scripts/e7-bump-version.py 0.0.1 0.0.2 \
+          (cd ../.. && python -I scripts/e7-bump-version.py "$N" 0.0.2 \
             && cargo update --workspace --offline && (cd workers && cargo update --workspace --offline))
           (cd ../.. && cargo build --release --locked -p lpk-cli -p lpk-check -p lpk-worker-libarchive -p lpk-shell \
             && (cd workers && cargo build --release --locked))
@@ -976,7 +990,7 @@ jobs:
           mkdir -p "$SNAP" "$W" "$(dirname "$SETTINGS")"
           python -I scripts/e7-residue.py snapshot "$SNAP/1-before.json"
           "$SETUP/N-setup.exe" /S
-          python -I scripts/e7-installer-check.py installed "$INST" 0.0.1
+          python -I scripts/e7-installer-check.py installed "$INST" "$N"
           printf '%s' '{"version":1,"update_check":true,"theme":"dark"}' > "$SETTINGS"
           cp "$SETTINGS" "$W/settings.before.json"
           sha256sum "$INST/lpk-gui.exe" | cut -d' ' -f1 > "$W/N-gui.sha256"
@@ -1022,7 +1036,7 @@ jobs:
           grep -q "^outcome Err" "$W/bad.log"
           grep -q "could not be verified" "$W/bad.log"
           test "$(sha256sum "$INST/lpk-gui.exe" | cut -d' ' -f1)" = "$(cat "$W/N-gui.sha256")"
-          python -I scripts/e7-installer-check.py installed "$INST" 0.0.1
+          python -I scripts/e7-installer-check.py installed "$INST" "$N"
           echo "refused: nothing installed, N still in place"
       - name: Diagnostics on - process creation and termination audited, with command lines (this runner only)
         shell: pwsh
