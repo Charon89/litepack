@@ -211,7 +211,14 @@ FIREFOX_BACKGROUND_TASKS = r"%APPDATA%\Mozilla\Firefox\Background Tasks Profiles
 # census recording its scheduled run for the user, and the Widgets package's settings hive log beside its Helium ones.
 CENSUS = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Census"
 WEBEXPERIENCE_SETTINGS = r"%LOCALAPPDATA%\Packages\MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy\Settings"
+# R413 (release.yml run 50623496774's verify-x64, job 156216146672, windows-2025, on main at b6a4d53): the Start menu
+# host's settings hive log, rewritten on its own as R407's Widgets one is; the only entry not allowed after the uninstall.
+STARTMENU_SETTINGS = r"%LOCALAPPDATA%\Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\Settings"
 ALLOW = [
+    # R413.
+    {"kind": "file-changed-pattern", "path": STARTMENU_SETTINGS, "name": r"settings\.dat\.LOG[12]",
+     "reason": "the Start menu host's own settings hive log, which Windows rewrites on its own (R413, release.yml "
+               "run 50623496774)"},
     # R407.
     {"kind": "key", "path": CENSUS,
      "reason": "Windows' device census (its scheduled Census task) recording its last run for the user; LitePack "
@@ -2010,6 +2017,16 @@ class Tests(unittest.TestCase):
         for kind, path in (("key", SECURITY_MAINTENANCE + "X"), ("value", CURRENT_VERSION + r"\Security"),
                            ("key", CURRENT_VERSION + r"\Action Center")):
             self.assertIsNone(allowed(kind, path, "x", "+", snap()), path)
+
+    def test_r413_the_start_menu_hosts_settings_log_changed_and_its_siblings_not(self):
+        for leaf in ("settings.dat.LOG2", "settings.dat.LOG1", "Settings.dat.log2"):
+            self.assertIn("R413", allowed("file", STARTMENU_SETTINGS + "\\" + leaf, None, "~", snap()) or "", leaf)
+        sm = STARTMENU_SETTINGS
+        misses = [("+", sm + r"\settings.dat.LOG2"), ("-", sm + r"\settings.dat.LOG1"),
+                  ("~", sm + r"\settings.dat"), ("~", sm + r"\settings.dat.LOG3"),
+                  ("~", sm + r"\Sub\settings.dat.LOG1"), ("~", sm.rsplit("\\", 1)[0] + r"\settings.dat.LOG1")]
+        for sign, path in misses:
+            self.assertIsNone(allowed("file", path, None, sign, snap()), (sign, path))
 
     def test_r407_the_device_census_and_the_widgets_settings_log_and_their_siblings(self):
         for sign in "+~-":
