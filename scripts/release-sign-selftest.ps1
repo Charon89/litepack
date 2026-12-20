@@ -37,6 +37,13 @@ function FindSignTool {
 $signtool = FindSignTool
 Write-Host "signtool: $signtool"
 
+# A copy of a hashtable with the entries of another laid over it (`+` fails on a duplicate key).
+function Merge([hashtable]$base, [hashtable]$over) {
+    $m = $base.Clone()
+    foreach ($k in $over.Keys) { $m[$k] = $over[$k] }
+    return $m
+}
+
 # Runs the signer in its own pwsh, returns the exit code and keeps its output.
 $script:last = ''
 function Sign([string[]]$argv, [hashtable]$envVars = @{}) {
@@ -182,7 +189,7 @@ $bundle = Join-Path $Work 'bundle'
 New-Item -ItemType Directory -Force -Path $bundle | Out-Null
 $installer = Join-Path $bundle 'LitePack_0.0.0_x64-setup.exe'
 $bledger = Join-Path $Work 'bundle-ledger.tsv'
-$winEnv = $envFull + @{ LITEPACK_SIGN_LEDGER = $bledger; LITEPACK_BUNDLE_WINDOW = $bundle; LITEPACK_BUNDLE_INSTALLER = $installer }
+$winEnv = Merge $envFull @{ LITEPACK_SIGN_LEDGER = $bledger; LITEPACK_BUNDLE_WINDOW = $bundle; LITEPACK_BUNDLE_INSTALLER = $installer }
 function PlacePe([string]$name, [string]$to) { Copy-Item -LiteralPath (MakePe $name (Join-Path $Work 'src')) -Destination $to -Force }
 function Refused([string]$what, [string[]]$argv, [hashtable]$envv, [string]$text, [string]$file) {
     $h = if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) { Sha $file } else { $null }
@@ -192,10 +199,10 @@ function Refused([string]$what, [string[]]$argv, [hashtable]$envv, [string]$text
 }
 PlacePe 'installerA' $installer
 $hi = Sha $installer
-Refused 'window closed (no variable): the installer is refused' @($installer) ($envFull + @{ LITEPACK_BUNDLE_INSTALLER = $installer }) 'outside the bundle window' $installer
-Refused 'window named but its folder does not exist: closed' @($installer) ($winEnv + @{ LITEPACK_BUNDLE_WINDOW = (Join-Path $Work 'no-such-folder') }) 'outside the bundle window' $installer
+Refused 'window closed (no variable): the installer is refused' @($installer) (Merge $envFull @{ LITEPACK_BUNDLE_INSTALLER = $installer }) 'outside the bundle window' $installer
+Refused 'window named but its folder does not exist: closed' @($installer) (Merge $winEnv @{ LITEPACK_BUNDLE_WINDOW = (Join-Path $Work 'no-such-folder') }) 'outside the bundle window' $installer
 Refused 'an empty -BundleDir beats the variable: closed' @('-BundleDir', '', $installer) $winEnv 'outside the bundle window' $installer
-Refused 'window open without a ledger: refused' @($installer) ($winEnv + @{ LITEPACK_SIGN_LEDGER = '' }) 'ledger is required' $installer
+Refused 'window open without a ledger: refused' @($installer) (Merge $winEnv @{ LITEPACK_SIGN_LEDGER = '' }) 'ledger is required' $installer
 Refused 'window open: a file outside its folder is refused' @($u) $winEnv 'neither the bundle installer nor a file directly' $u
 $notPe = Join-Path $bundle 'text.exe'
 Set-Content -LiteralPath $notPe -Value 'not a PE' -Encoding ascii

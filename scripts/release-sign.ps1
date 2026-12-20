@@ -323,7 +323,7 @@ foreach ($t in $todo) {
             [System.IO.File]::WriteAllBytes($work, $t.Bytes)   # a failed try must leave the pre-sign bytes
         }
     }
-    if (-not $ok) { Fail "signtool failed on $($t.Name) three times" }
+    if (-not $ok) { Remove-Item -LiteralPath $priv -Recurse -Force -ErrorAction SilentlyContinue; Fail "signtool failed on $($t.Name) three times" }
     $after = Sha256Of $work
     if ($after -eq $t.Hash) { Fail "$($t.Name) is byte-identical after signtool: not signed" }
     Move-Item -LiteralPath $work -Destination $t.Path -Force
