@@ -15,9 +15,10 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels that pull request's older runs (the shared runner queue was the
-# bottleneck on 2026-10-26); runs on main are never cancelled.
+# bottleneck on 2026-10-26); runs on main are never cancelled. A manual dispatch has a group of its own, so that
+# a rehearsal of one branch does not queue behind an older dispatch of the same branch.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -216,3 +217,46 @@ jobs:
           # The shipped worker serves the same test fixture (E4-2), staged under the test's name.
           cp ../lpk-worker.exe lpk-test-worker.exe
           run
+
+  # E7-3 part 1: the allow-list signer (scripts/release-sign.ps1) and the signature verifier
+  # (scripts/e7-verify-signatures.py) proved with a throwaway certificate, `CN=LitePack Test`, created for this run,
+  # trusted on this runner only and removed at the end. No secret, no token, no environment of the release, no
+  # download: signtool.exe is the Windows SDK's on the image, 7-Zip and rustc are the image's too. Part 2 wires the
+  # real signing identity in (docs/RELEASING.md, "Signing (E7-3)").
+  signing:
+    name: signer and verifier self-test (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13.7"
+      - name: Self-test of the signer and the verifier
+        shell: pwsh
+        run: ./scripts/release-sign-selftest.ps1 -Work "$env:RUNNER_TEMP/signing"
+      - name: Remove the throwaway certificates
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $t = $env:LITEPACK_TEST_THUMB
+          $bad = @()
+          if (-not $t) { Write-Host 'no trusted certificate was created' }
+          else {
+            foreach ($s in 'Root', 'TrustedPublisher') {
+              certutil -delstore $s $t
+              if ($LASTEXITCODE -ne 0) { $bad += "certutil -delstore $s $t exited $LASTEXITCODE" }
+              if (Test-Path -LiteralPath "Cert:\LocalMachine\$s\$t") { $bad += "$t is still in LocalMachine\$s" }
+            }
+          }
+          foreach ($c in $t, $env:LITEPACK_TEST_THUMB2) {
+            if (-not $c) { continue }
+            # -DeleteKey removes the private key as well as the certificate.
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$c" -DeleteKey -ErrorAction Continue
+            if (Test-Path -LiteralPath "Cert:\CurrentUser\My\$c") { $bad += "$c is still in My" }
+          }
+          foreach ($m in $bad) { Write-Host "::error::$m" }
+          if ($bad) { exit 1 }
+          Write-Host "removed the certificates $t and $env:LITEPACK_TEST_THUMB2 and their keys"
