@@ -57,14 +57,46 @@ async fn wait_for(c: &Client, css: &str, what: &str) -> Result<(), String> {
     }
 }
 
-/// Press `keys` on the element that has the focus.
-async fn press(c: &Client, keys: &str) -> Result<(), String> {
-    c.active_element()
-        .await
-        .map_err(|e| e.to_string())?
-        .send_keys(keys)
-        .await
-        .map_err(|e| e.to_string())
+/// Press `keys` on the element that has the focus. A WebDriver error names the step (`step`),
+/// the keys, what had the focus and the window's size.
+async fn press(c: &Client, keys: &str, step: &str) -> Result<(), String> {
+    let r = async {
+        c.active_element()
+            .await
+            .map_err(|e| format!("active_element: {e}"))?
+            .send_keys(keys)
+            .await
+            .map_err(|e| format!("send_keys: {e}"))
+    }
+    .await;
+    match r {
+        Ok(()) => Ok(()),
+        Err(e) => Err(format!(
+            "{step}: pressing {keys:?} failed ({e}); focus: {}",
+            focus_state(c).await
+        )),
+    }
+}
+
+/// The focused element's tag, id, class, connection, state, display and rect, and the window size.
+async fn focus_state(c: &Client) -> String {
+    let v = c
+        .execute(
+            "const a = document.activeElement; const r = a.getBoundingClientRect(); \
+             const s = getComputedStyle(a); \
+             return JSON.stringify({tag: a.tagName, id: a.id, cls: a.className, connected: a.isConnected, \
+               disabled: !!a.disabled, hidden: a.hidden, tabIndex: a.tabIndex, display: s.display, \
+               visibility: s.visibility, rect: [r.x, r.y, r.width, r.height], \
+               inner: [innerWidth, innerHeight], inert: !!a.closest('[inert]'), \
+               dialogOpen: !!document.querySelector('dialog[open]'), \
+               panes: [...document.querySelectorAll('[data-pane]')].map(p => p.id + '.' + p.className + ':' + p.hidden + ':' + p.offsetWidth + 'x' + p.offsetHeight)});",
+            vec![],
+        )
+        .await;
+    match v {
+        Ok(v) => v.to_string(),
+        Err(e) => format!("(unreadable: {e})"),
+    }
 }
 
 /// What has the focus: the pane's name (`data-pane` element's id or class), the dialog, or other.
@@ -150,24 +182,24 @@ async fn run(c: &Client) -> Result<(), String> {
     // path bar and filter, the list, the preview.
     expect_pane(c, "list", "opening").await?;
     for want in ["preview", "actions", "bar", "list"] {
-        press(c, F6).await?;
+        press(c, F6, "F6 cycle").await?;
         expect_pane(c, want, "F6").await?;
     }
     for want in ["bar", "actions", "preview", "list"] {
-        press(c, &format!("{SHIFT}{F6}{RELEASE}")).await?;
+        press(c, &format!("{SHIFT}{F6}{RELEASE}"), "Shift+F6 cycle").await?;
         expect_pane(c, want, "Shift+F6").await?;
     }
     // Ctrl+F: the filter.
-    press(c, &format!("{CONTROL}f{RELEASE}")).await?;
+    press(c, &format!("{CONTROL}f{RELEASE}"), "Ctrl+F").await?;
     if focused_id(c).await? != "filter" {
         return Err("Ctrl+F did not focus the filter".into());
     }
 
     // The command key opens the dialog, Tab and Shift+Tab stay in it, Esc closes it and the
     // focus returns to where it was.
-    press(c, F6).await?;
+    press(c, F6, "F6 to the list").await?;
     expect_pane(c, "list", "F6 to the list").await?;
-    press(c, &format!("{CONTROL}e{RELEASE}")).await?;
+    press(c, &format!("{CONTROL}e{RELEASE}"), "Ctrl+E").await?;
     wait_for(
         c,
         "dialog.wizard[open] button.primary",
@@ -175,12 +207,12 @@ async fn run(c: &Client) -> Result<(), String> {
     )
     .await?;
     trap(c, "the extract dialog").await?;
-    press(c, ESCAPE).await?;
+    press(c, ESCAPE, "Esc closing the extract dialog").await?;
     wait_closed(c).await?;
     expect_pane(c, "list", "Esc closing the dialog").await?;
 
     // A maintenance dialog by its command key: the trap holds there too, Esc closes it.
-    press(c, &format!("{CONTROL}{SHIFT}h{RELEASE}")).await?;
+    press(c, &format!("{CONTROL}{SHIFT}h{RELEASE}"), "Ctrl+Shift+H").await?;
     wait_for(
         c,
         "dialog.wizard[open] input[name=generation]",
@@ -188,7 +220,7 @@ async fn run(c: &Client) -> Result<(), String> {
     )
     .await?;
     trap(c, "the history dialog").await?;
-    press(c, ESCAPE).await?;
+    press(c, ESCAPE, "Esc closing the history dialog").await?;
     wait_closed(c).await?;
 
     // From the button: Enter opens, Esc closes, the focus is the button again.
@@ -203,7 +235,7 @@ async fn run(c: &Client) -> Result<(), String> {
         "the extract dialog (Enter)",
     )
     .await?;
-    press(c, ESCAPE).await?;
+    press(c, ESCAPE, "Esc closing the Enter-opened dialog").await?;
     wait_closed(c).await?;
     let back = focused_id(c).await?;
     if back != "action-extract" {
@@ -256,7 +288,7 @@ async fn run(c: &Client) -> Result<(), String> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     // Enter takes the primary action of the result (Close) from the dialog itself.
-    press(c, ENTER).await?;
+    press(c, ENTER, "Enter on the result").await?;
     wait_closed(c).await?;
     settings(c).await
 }
@@ -276,7 +308,7 @@ async fn settings(c: &Client) -> Result<(), String> {
     )
     .await?;
     trap(c, "the settings dialog").await?;
-    press(c, ESCAPE).await?;
+    press(c, ESCAPE, "Esc closing settings").await?;
     wait_closed(c).await?;
     let back = focused_id(c).await?;
     if back != "settings-open" {
@@ -309,14 +341,19 @@ async fn wait_closed(c: &Client) -> Result<(), String> {
 /// has stops, so that it wraps both ways).
 async fn trap(c: &Client, what: &str) -> Result<(), String> {
     for i in 0..30 {
-        press(c, TAB).await?;
+        press(c, TAB, "Tab in a dialog").await?;
         let at = where_is_focus(c).await?;
         if at != "dialog" {
             return Err(format!("{what}: Tab #{i} left the dialog: {at}"));
         }
     }
     for i in 0..30 {
-        press(c, &format!("{SHIFT}{TAB}{RELEASE}")).await?;
+        press(
+            c,
+            &format!("{SHIFT}{TAB}{RELEASE}"),
+            "Shift+Tab in a dialog",
+        )
+        .await?;
         let at = where_is_focus(c).await?;
         if at != "dialog" {
             return Err(format!("{what}: Shift+Tab #{i} left the dialog: {at}"));
