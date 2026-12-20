@@ -167,7 +167,7 @@ Assert ($rc -ne 0 -and (Sha $f) -eq $hf -and (Sha $u) -eq $hu) 'a listed and an 
 Assert ([System.IO.File]::ReadAllLines($signedList).Count -eq 3) 'signed.sha256 is unchanged by the refusals'
 Assert ([System.IO.File]::ReadAllLines($ledger).Count -eq 6) 'the ledger is unchanged by the refusals'
 Assert ((Sign ($common + @('relative\path.exe'))) -ne 0) 'a relative file that does not exist is refused'
-Assert ((Sign (@('-Backend', 'test', '-Thumbprint', $thumb, '-UnsignedList', 'unsigned.sha256', '-SignedList', $signedList, $f))) -ne 0 -and $script:last -match 'absolute path') 'a relative list path is refused'
+Assert ((Sign (@('-Backend', 'test', '-Thumbprint', $thumb, '-UnsignedList', 'unsigned.sha256', '-SignedList', $signedList, $f))) -ne 0 -and $script:last -match 'fully qualified') 'a relative list path is refused'
 
 # 3. A file already on the signed list is left byte-identical (and a second signature is not appended).
 $ha2 = Sha $a
