@@ -76,7 +76,12 @@ def parse_verify(text, rc):
                 subject = m.group(1)
             elif l.strip() and not l[0].isspace():
                 in_chain = False
-    errs = [l.strip() for l in lines if l.lstrip().startswith(("SignTool Error:", "Error information:"))]
+    errs = []
+    for i, l in enumerate(lines):
+        if l.lstrip().startswith(("SignTool Error:", "Error information:")):
+            # signtool wraps a long message onto a tab-indented line.
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            errs.append(l.strip() + (" " + nxt.strip() if nxt.startswith("\t") else ""))
     if rc != 0:
         problems.append(f"signtool exited {rc}" + (f": {errs[0]}" if errs else ""))
     for l in lines:
@@ -272,20 +277,27 @@ Number of errors: 0
 
 SignTool Warning: File is not timestamped: D:\\a\\_temp\\signing\\in\\nostamp.exe
 """
-UNTRUSTED = """Verifying: C:\\w\\a.exe
+UNTRUSTED = """Verifying: D:\\a\\_temp\\signing\\in\\untrusted.exe
 
 Signature Index: 0 (Primary Signature)
-Hash of file (sha256): 4C5E2A0D3B8F1E6A7C9D0B1A2E3F40516273849A0B1C2D3E4F5061728394A5B6
+Hash of file (sha256): 1631E7E16D57989FAF5AD1E6FEC2C62C95571A934284F6A3262F97B3C925F0A7
 
 Signing Certificate Chain:
-    Issued to: LitePack Test
-    Issued by: LitePack Test
-    Expires:   Sat Dec 20 12:00:00 2027
-    SHA1 hash: 0123456789ABCDEF0123456789ABCDEF01234567
+    Issued to: LitePack Untrusted
+    Issued by: LitePack Untrusted
+    Expires:   Tue Dec 22 05:37:43 2026
+    SHA1 hash: F1D7F67B2700E191C4B805C3D86223ED174A4ED2
+
+The signature is timestamped: Sun Dec 20 05:37:42 2026
+Timestamp Verified by:
+    Issued to: Microsoft Identity Verification Root Certificate Authority 2020
+    Issued by: Microsoft Identity Verification Root Certificate Authority 2020
 
 SignTool Error: A certificate chain processed, but terminated in a root
-        certificate which is not trusted by the trust provider.
+\tcertificate which is not trusted by the trust provider.
 
+Number of files successfully Verified: 0
+Number of warnings: 0
 Number of errors: 1
 """
 
@@ -306,8 +318,10 @@ def self_test():
     ok("parse: no timestamp fails (exit 2, a warning, no timestamped line)",
        any("exited 2" in x for x in p) and any("warnings" in x for x in p) and any("not timestamped" in x for x in p))
     p, s = parse_verify(UNTRUSTED, 1)
-    ok("parse: an untrusted root fails with signtool's error", any("not trusted by the trust provider" in x or
-       "exited 1" in x for x in p) and any("not timestamped" in x for x in p))
+    ok("parse: an untrusted root fails with signtool's whole message, its subject still read",
+       any("exited 1: SignTool Error: A certificate chain processed, but terminated in a root certificate which is "
+           "not trusted by the trust provider." in x for x in p) and s == "LitePack Untrusted"
+       and not any("not timestamped" in x for x in p))
     p, s = parse_verify("SignTool Error: No signature found.\n\nNumber of errors: 1\n", 1)
     ok("parse: an unsigned file has no subject", s is None and any("exited 1" in x for x in p))
     ok("cn_of: a DN and a bare CN", cn_of("CN=LitePack Test, O=Acme, C=US") == "LitePack Test"

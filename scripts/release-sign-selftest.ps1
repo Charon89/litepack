@@ -244,3 +244,4 @@ $r = Verifier $untrustedDir $untrustedList $subject
 Assert ($r.Rc -ne 0 -and $r.Out -match 'untrusted\.exe') 'verifier fails on a PE whose root is not trusted'
 
 Write-Host "release-sign self-test: $script:count checks passed"
+exit 0
