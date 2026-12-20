@@ -10,7 +10,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-lpk-proto = { path = "../../crates/lpk-proto", version = "0.0.1" }
+lpk-proto = { path = "../../crates/lpk-proto", version = "0.0.2-rc.1" }
 # ZIP (design §3): Deflate through flate2's zlib-rs backend (the reading half of `zip`'s `deflate`
 # feature; `deflate-zopfli`, a compressor, is left out), Deflate64, LZMA, XZ, PPMd, AES and
 # ZipCrypto, and the legacy methods (Shrink, Reduce, Implode). bzip2 and zstd members are read raw

@@ -619,9 +619,8 @@ environment. An NSIS uninstaller cannot be built there, so its acceptance is a d
 
 **Which run signs.** `release.yml` signs on a `workflow_dispatch` run, in the `rehearsal` GitHub environment. The
 `preflight` job resolves one output, `mode` (`unsigned` for a push or pull_request, `rehearsal` for a
-`workflow_dispatch` run on a branch; a tag never resolves to `rehearsal`; part 2b-2 adds `release`), and the `sign` job
-(`if: needs.preflight.outputs.mode == 'rehearsal'`, `environment: ${{ needs.preflight.outputs.mode == 'rehearsal' &&
-'rehearsal' || '' }}`) and every later signing choice derive from it alone. An unsigned run skips `sign`; an empty
+`workflow_dispatch` run on a branch; a tag never resolves to `rehearsal`; part 2b-2 adds `release` for a `v*` tag, below), and the `sign` job
+(from part 2b-2 `if: ... mode == 'rehearsal' || ... mode == 'release'` and the environment `release`, `rehearsal` or none, by the mode alone) and every later signing choice derive from it alone. An unsigned run skips `sign`; an empty
 environment expression gives a job with no environment and no deployment (shown by the probe job of run 50588087009 on
 2026-12-20). The `rehearsal`
 environment's secrets (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ARTIFACT_SIGNING_ENDPOINT`,
@@ -708,5 +707,85 @@ signtool's output, drops a `"Metadata":` block whose `{` is on the next line, an
 **The verify jobs** download `signed-<arch>`, check `signed.sha256` against `package`'s output, and require every PE the
 installer wrote (found by content, `uninstall.exe` included) to be on it.
 
-**What part 2b-2 adds:** the `v*` tag trigger and the `release` environment, attestations, the draft release, the updater
-signature.
+**What part 2b-2 adds** (below): the `v*` tag trigger and the `release` mode, the production pins, the `attest` and
+`draft` jobs and the release procedure. The updater signature (minisign, `latest.json`) is still the owner's offline step
+for a final version (`scripts/updater-sign.sh` does not exist yet).
+
+### Releasing from a tag (E7-3 part 2b-2, E7-2 part 2, E8-6, E8-8)
+
+**What a tag run does.** A push of a tag `v*` is the `release` mode. `preflight` resolves it from the ref first (a `v*`
+tag with `push` is `release`; a `v*` tag with any other event, and any other tag, fail; a branch can never be `release`,
+a tag can never be `rehearsal`; `scripts/e7-preflight.py --self-test` runs that very step under bash over a table of
+events and refs). Its tag step then checks, in the first minute and before anything is built: the tag is `v<workspace
+version>` with the version `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-rc.N` (no build metadata); the tag points at the
+commit that run built; that commit is on `main`'s first-parent history; the production pins of
+`scripts/signing-identity.json` are complete (`e7-preflight.py identity`); and a final version (no `-`) has a real updater
+key, not the placeholder. Then the unsigned jobs run as in any run; `sign` waits for the owner's approval of the `release`
+deployment, logs in with the OIDC token (no stored secret), signs the twelve PEs, checks the first one's certificate
+against the pins (`e7-verify-signatures.py leaf`: subject, issuer pattern, the closed EKU set and the root, printed in full)
+before it bundles anything, bundles the two installers, and uploads. `package`, `assemble`, the `verify-*`, `smoke-*`,
+`install-arm64` and `refuse-arm64-on-x64` jobs run as in a rehearsal, with the production identity and with the committed
+test root refused. `attest` and `draft` then run only if every one of them succeeded.
+
+**The pins** (`scripts/signing-identity.json`; the rehearsal's are in `signing-identity-rehearsal.json`): the subject
+(the certificate profile's, as the Azure portal lists it), the closed EKU set (`1.3.6.1.4.1.311.97.1.0` the Public Trust
+marker, `1.3.6.1.5.5.7.3.3` code signing and the profile's own `1.3.6.1.4.1.311.97.*` OID; not the Test profile's
+`1.3.6.1.4.1.311.10.3.13`), the root (Microsoft Identity Verification Root Certificate Authority 2020, SHA-256
+`5367f20c...1270`), and an issuer pattern `CN=Microsoft ID Verified CS (EOC|AOC) CA \d\d, O=Microsoft Corporation, C=US`
+instead of one intermediate's name (Microsoft rotates the numbered intermediates; with `signtool /pa` and the root pinned
+this is not weaker). In `release` the verifier requires every PE's built chain to END in the pinned root (built from the
+certificates the signature embeds) and prints `pinned root on N of N PEs`, failing at 0; in a rehearsal it requires the
+committed test root on every PE. `RootSelfSigned` needs a chain of two or more certificates, so a lone self-signed leaf
+is not a root.
+
+**The jobs after the checks.** `attest` (Linux; `contents: read`, `id-token: write`, `attestations: write`; no
+environment, no secret) makes one provenance attestation over the twelve signed PEs (`x64/lpk.exe`, ..., named by
+architecture), the seven assets and `SHA256SUMS` (the list `assemble` writes, `attest-subjects.sha256`, whose hash is
+`assemble`'s output and is checked again) and one SBOM attestation per signed PE (the build job's CycloneDX file of that
+binary, checked against `sboms.sha256`). Its OIDC subject ends in the tag ref, not in `environment:release`, so the Azure
+federated credential (an exact match on the environment subject) refuses it, and the six signing identifiers are
+environment secrets it cannot read; `actions/attest` runs there and nowhere else (checked by `e7-preflight.py workflow`).
+`draft` (Linux; `contents: write` only; no environment, secret or OIDC token) checks the downloaded assets against
+`assemble`'s `SHA256SUMS` hash and `e7-assets.py check`, then runs `gh release create v<version> --draft --verify-tag
+--latest=false [--prerelease]` with the seven assets and `SHA256SUMS`, and reads the release back with `gh release view
+--json` through `e7-assets.py draft-check` (a draft, a pre-release exactly when the version has `-`, exactly the eight
+names, each uploaded and not empty). The flags are those of `gh release create --help` (`--draft`, `--prerelease`,
+`--verify-tag`, `--latest[=false]`). **Nothing publishes.** `e7-preflight.py workflow` refuses `gh release` outside `draft`,
+any `gh release` but `create` and `view`, `--draft=false`, a release edit or upload and a call of the releases API with a
+method. GitHub never marks a draft or a pre-release as the latest release; the owner publishes by hand.
+
+**The procedure** (E8-8; one release):
+1. **Bump in a pull request:** `python -I scripts/e7-bump-version.py release <version>` (the workspace and `workers/`
+   versions, every own path requirement, `tauri.conf.json` and the NSIS overlay's `shell/<version>/`), then `cargo update
+   --workspace --offline` in the root and in `workers/`, and `python -I scripts/e7-preflight.py version`. A version is at
+   least a PATCH step; `-rc.N` for a pre-release; the first Store version is 1.0.0. NSIS keeps the numeric part only in its
+   version resource (`0.0.2-rc.1` and `0.0.2` both show `0.0.2.0`; `FileVersion`, `ProductVersion` and `DisplayVersion`
+   keep the full string, and upgrades compare with semver), so once the sparse package of E6-3 ships (a version registers
+   once), a release candidate uses up its PATCH.
+2. **Merge with no skip marker:** the commit you will tag must not carry `[skip ci]` (or another skip marker) in its
+   message: GitHub's documentation says a skip marker in the commit message of a push suppresses the workflows that
+   `on: push` would start, and a tag push's head commit is the tagged commit (not tested here). Tag the merge commit, not
+   a documentation commit after it.
+3. **Checklist before tagging:** the pins in `signing-identity.json` are present (`python -I scripts/e7-preflight.py
+   identity`); the `litepack-release` federated credential has the exact subject
+   `repo:Charon89@46615932/litepack@1400796298:environment:release` (no wildcard, no second credential) and the signer role
+   on the production profile only; the `release` environment's six secrets are set; for a final version the real updater
+   key is committed (a final version fails `preflight` with the placeholder).
+4. **The owner tags the merge commit and pushes the tag** (`git tag v<version> <sha>`, `git push origin v<version>`; the
+   ruleset admits only the admin).
+5. **The run:** approve the `release` deployment in GitHub when `sign` waits. Read the `leaf` step's output (subject,
+   issuer, EKUs, chain) and `assemble`'s `pinned root on N of N PEs` line. Then the draft: `draft`'s last step prints its
+   check; open the draft in GitHub.
+6. **Verify the attestations locally:** `gh attestation verify <file> --repo Charon89/litepack` for an installer and a zip
+   from the draft, and for a PE taken out of one (E8-6).
+7. **E8-4's round trip and E8-7's statement** (the memory-safety statement in the notes) are the owner's, before publishing.
+8. **For a final version only:** offline, sign each installer with the updater key (minisign) and write `latest.json`, and
+   add both to the draft.
+9. **Publish** the draft by hand; this workflow never does.
+
+**A failed tag run.** If the run made no attestation and no draft (it failed in `preflight`, `sign` or later, before
+`attest`), delete the tag on `origin` and push the same tag again at the corrected commit (the corrected commit is a new
+merge to `main`, tagged after it). If it made an attestation or a draft, the version is spent: delete the draft by hand
+and release the next `-rc.N` (or PATCH). A transient failure of one job is a `gh run rerun <id> --failed`, which keeps the
+tag and the approval. Never move a tag that has an attestation.
+

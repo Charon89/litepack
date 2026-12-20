@@ -17,6 +17,11 @@ file than those and SHA256SUMS.
 
 `check`: `<dir>/SHA256SUMS` lists exactly the expected names, in that format, and each file's SHA-256 matches.
 
+`draft-check` (E7-2 part 2, release.yml's `draft` job): `<release.json>` is `gh release view v<v> --json
+tagName,isDraft,isPrerelease,assets`. The release must be a draft, a pre-release exactly when the version has a `-`, its
+tag `v<v>`, and its assets the expected names and SHA256SUMS, each once, each `uploaded` and not empty. Prints one line
+per asset.
+
 Each command exits 1 naming every failure. The standard library only.
 """
 
@@ -63,6 +68,30 @@ def sbom_name(version):
 def expected(version):
     """The asset names of version `version`, sorted: the six artefacts and the SBOM zip."""
     return sorted(artefacts(version) + [sbom_name(version)])
+
+
+def draft_check(version, release):
+    """Lines for a good draft release (`release` is gh's JSON object); AssetError naming every problem otherwise."""
+    errors = []
+    if release.get("tagName") != f"v{version}":
+        errors.append(f"the tag is {release.get('tagName')!r}, expected v{version}")
+    if release.get("isDraft") is not True:
+        errors.append("the release is not a draft")
+    if release.get("isPrerelease") is not ("-" in version):
+        errors.append(f"isPrerelease is {release.get('isPrerelease')!r}, expected {'-' in version}")
+    assets = release.get("assets") or []
+    names = [a.get("name") for a in assets]
+    want = expected(version) + [SUMS]
+    errors += [f"missing asset {n}" for n in want if n not in names]
+    errors += [f"unexpected asset {n}" for n in names if n not in want]
+    errors += [f"asset {n} listed twice" for n in sorted(set(names)) if names.count(n) > 1]
+    for a in assets:
+        if a.get("state") != "uploaded" or not (isinstance(a.get("size"), int) and a["size"] > 0):
+            errors.append(f"asset {a.get('name')} is {a.get('state')!r}, size {a.get('size')!r}")
+    if errors:
+        raise AssetError("; ".join(errors))
+    return [f"{a['name']}: {a['size']} bytes, uploaded" for a in sorted(assets, key=lambda a: a["name"])] + [
+        f"draft v{version}: {len(assets)} assets, isDraft true, isPrerelease {str('-' in version).lower()}"]
 
 
 def sha256(path):
@@ -143,7 +172,11 @@ def main(argv):
         if len(argv) == 4 and argv[0] == "check" and argv[1] == "--version":
             print("\n".join(check(argv[2], argv[3])))
             return 0
-    except AssetError as e:
+        if len(argv) == 4 and argv[0] == "draft-check" and argv[1] == "--version":
+            import json
+            print("\n".join(draft_check(argv[2], json.loads(Path(argv[3]).read_text(encoding="utf-8")))))
+            return 0
+    except (AssetError, OSError, ValueError) as e:
         print(f"e7-assets: {e}", file=sys.stderr)
         return 1
     print(__doc__, file=sys.stderr)
@@ -255,6 +288,25 @@ def self_test():
             ok("sha256sum -c reads SHA256SUMS", r.returncode == 0 and r.stdout.count(": OK") == 7)
         except FileNotFoundError:
             print("skip sha256sum -c (no sha256sum on PATH)")
+
+    good = {"tagName": "v0.2.0-rc.1", "isDraft": True, "isPrerelease": True,
+            "assets": [{"name": n, "size": 5, "state": "uploaded"} for n in expected("0.2.0-rc.1") + [SUMS]]}
+    ok("draft-check: a good pre-release draft passes", draft_check("0.2.0-rc.1", good)[-1].endswith("isPrerelease true"))
+    final = {**good, "tagName": "v0.2.0", "isPrerelease": False,
+             "assets": [{"name": n, "size": 5, "state": "uploaded"} for n in expected("0.2.0") + [SUMS]]}
+    ok("draft-check: a good final draft passes", draft_check("0.2.0", final)[-1].endswith("isPrerelease false"))
+    for what, rel, v, text in [
+        ("a published release", {**good, "isDraft": False}, "0.2.0-rc.1", "not a draft"),
+        ("a pre-release version not marked", {**good, "isPrerelease": False}, "0.2.0-rc.1", "isPrerelease"),
+        ("a final version marked pre-release", {**final, "isPrerelease": True}, "0.2.0", "isPrerelease"),
+        ("another tag", {**good, "tagName": "v0.2.0"}, "0.2.0-rc.1", "the tag is"),
+        ("a missing asset", {**good, "assets": good["assets"][1:]}, "0.2.0-rc.1", "missing asset"),
+        ("an extra asset", {**good, "assets": good["assets"] + [{"name": "x.zip", "size": 1, "state": "uploaded"}]}, "0.2.0-rc.1", "unexpected asset"),
+        ("a duplicate", {**good, "assets": good["assets"] + good["assets"][:1]}, "0.2.0-rc.1", "listed twice"),
+        ("an empty asset", {**good, "assets": [{**good["assets"][0], "size": 0}] + good["assets"][1:]}, "0.2.0-rc.1", "size 0"),
+        ("an unfinished upload", {**good, "assets": [{**good["assets"][0], "state": "starter"}] + good["assets"][1:]}, "0.2.0-rc.1", "starter"),
+    ]:
+        ok(f"draft-check: {what} fails", raises(draft_check, v, rel, contains=text))
 
     if failures:
         print(f"e7-assets: self-test FAILED: {', '.join(failures)}")
