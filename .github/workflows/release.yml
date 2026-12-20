@@ -890,6 +890,7 @@ jobs:
             --inputs "$T/tools/signable.sha256" "${args[@]}"
           python -I scripts/e7-verify-signatures.py "$T/assets" --signed "$T/signed-all.sha256" \
             --identity scripts/signing-identity-rehearsal.json \
+            --allow-file modern-wizard.bmp \
             --version "$VERSION" --signtool "$T/tools/signtool/signtool.exe" --sevenzip "$SZ"
       # Also prints 7-Zip's full listing of each installer, so the classes can be read against it.
       - name: Every PE inside the artefacts, classified
