@@ -94,7 +94,7 @@ Texts read from the eCFR (versioner API, as of 2026-12-01).
   subject, but "encryption source code in electronic form or media" remains subject (it points to § 734.17), and that
   publicly available 5D002 encryption object code is not subject when its source meets § 742.15(b). § 734.17 defines
   an export of encryption source and object code to include downloading to, or making it available for transfer to,
-  locations outside the US over Internet sites, and ends: publicly available encryption source code "and
+  locations outside the US over Internet sites, and paragraph (b) ends: publicly available encryption source code "and
   corresponding object code" are not subject to the EAR when the source meets § 742.15(b).
   https://www.ecfr.gov/current/title-15/subtitle-B/chapter-VII/subchapter-C/part-734/section-734.17
   https://www.ecfr.gov/current/title-15/subtitle-B/chapter-VII/subchapter-C/part-734/section-734.3
@@ -164,7 +164,7 @@ signature checks), so it should answer that it does; the classification is 5D992
 retail-style distribution, consumer installation, cryptography not user-modifiable) with the public source, or
 not-subject-to-the-EAR for the public build. For 5D992 the Commerce Control List (Supplement no. 1 to part 774)
 gives the reasons for control as "RS, AT": RS applies only to 5D992.z, and AT applies to the entire entry (AT Column 1),
-so the destinations that matter are those under the anti-terrorism controls (see also § 744.17); the E:1/E:2 exclusion
+so the destinations that matter are those under the anti-terrorism controls; the E:1/E:2 exclusion
 belongs to License Exception ENC and the 5D002 route. The publisher is a Canadian individual. If the form asks for an ECCN, 5D992.c is the candidate; whether the
 Store form wants a self-classification report or a BIS classification (CCATS) is for the owner to settle.
 
