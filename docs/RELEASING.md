@@ -513,3 +513,82 @@ confirmed again on a signed installer.
 **A rehearsal.** Once the workflow is on `main`: `gh workflow run release.yml --ref main`, then
 `gh run list --workflow release.yml` and `gh run view <id>`. The artifacts (`unsigned-x64`, `unsigned-arm64`,
 `installers`) are kept for 7 days, `release-assets` for 14. They are unsigned test builds, not releases.
+
+## Signing (E7-3)
+
+E7-3 part 1 builds the two scripts that sign and check, and proves them in CI with a throwaway certificate. The real
+signing identity (Azure Artifact Signing, `docs/notes/e7-design.md` section 2) is wired in by part 2; the interface
+below is what part 2 calls.
+
+**`scripts/release-sign.ps1`, the one signer** (PowerShell 7; the header of the script is the full reference).
+A job step calls it with a list of files and Tauri's `signCommand` calls it with one path (`%1`), so every setting
+but the files comes from a `LITEPACK_*` variable or a parameter; a parameter, even an empty one, wins. List and tool
+paths must be absolute (a relative path would resolve against the caller's working directory); each is printed once
+resolved.
+
+| Parameter | Variable | Meaning |
+|---|---|---|
+| `-Backend azure\|test` | `LITEPACK_SIGN_BACKEND` | `azure`: Artifact Signing through the dlib; `test`: a store certificate |
+| `-UnsignedList` | `LITEPACK_UNSIGNED_SHA256` | the build jobs' binaries |
+| `-SignableList` | `LITEPACK_SIGNABLE_SHA256` | the NSIS plugin DLLs the bundler signs, nothing else |
+| `-ToolsList` | `LITEPACK_TOOLS_SHA256` | every pinned tool; never signable; `azure` checks `-SignTool` and `-Dlib` on it |
+| `-SignedList` | `LITEPACK_SIGNED_SHA256` | read, and appended to after each signature |
+| `-Ledger` | `LITEPACK_SIGN_LEDGER` | `kind<TAB>pre<TAB>post<TAB>path` per signature (kind `listed`, `installer`, `uninstaller`); required while a window is open |
+| `-BundleDir` | `LITEPACK_BUNDLE_WINDOW` | makensis's output folder; the window is open while it exists |
+| `-BundleInstaller` | `LITEPACK_BUNDLE_INSTALLER` | the installer's exact full path |
+| `-NsisStub`, `-Python` | `LITEPACK_NSIS_STUB`, `LITEPACK_PYTHON` | optional stub for the uninstaller check; python (default `python`) |
+| `-SignTool`, `-Dlib`, `-Metadata` | `LITEPACK_SIGNTOOL`, `LITEPACK_SIGN_DLIB`, `LITEPACK_SIGN_METADATA` | `azure`: all three required, no fallback to the image's signtool; signtool and dlib must be on the tools list |
+| `-Thumbprint` | `LITEPACK_SIGN_THUMBPRINT` | `test`: certificate in the current user's store (signtool defaults to the SDK's, highest version) |
+| `-Timestamp`, `-DryRun` | `LITEPACK_TIMESTAMP_URL` | default `http://timestamp.acs.microsoft.com`; `-DryRun` prints the command and changes nothing |
+
+Settings that are paths must be fully qualified (`C:\x`, not `\x` or `C:x`); `-Python` is looked up on PATH. A file is signed only if its SHA-256 is on the unsigned or the signable list, is left alone if on the signed list,
+and is refused otherwise (name, hash, non-zero exit; nothing is signed when any file is refused). The file is read
+once, hashed, copied to a fresh private folder, re-hashed, signed there (three tries with a pause: a timestamp server
+outage must not fail a release) and moved back, so the bytes signed are the bytes hashed. The `azure` command is
+`signtool sign /fd SHA256 /tr <tsa> /td SHA256 /dlib <dlib> /dmdf <metadata.json> <file>`; the metadata is never printed.
+
+**The bundle window.** tauri-bundler 2.12.4 makes makensis write `<out>\nsis\<arch>\nsis-output.exe`, renames it to
+`<out>\bundle\nsis\<name>.exe` and signs it there; the uninstaller is signed through `uninstaller_sign_cmd` with a
+makensis temporary file. While a window is open the signer accepts exactly two more files, each once per window: the
+installer only at the exact path in `LITEPACK_BUNDLE_INSTALLER`, and one uninstaller directly in the window folder that
+`e7-verify-signatures.py uninstaller-check` accepts (an x86 PE with NSIS's first header carrying `FH_FLAGS_UNINSTALL`, checked on the private copy that is then signed;
+with `-NsisStub`, whose SHA-256 must be on the tools list, `e7-artefacts.py`'s `uninstaller_check` against the stub). Refused in the window: a `..` segment, a
+`\\?\` or `\\.\` device prefix (also with `/`; the same for every setting path), a `:` in the leaf name (a stream), a reparse point (file or folder), a hard-link count above 1, a
+second installer or uninstaller. The window variables are set only in the bundle step's own `env:`, never through
+`GITHUB_ENV`, and every window has its own fresh ledger file. The signer appends an `intent-<kind>` line (pre-hash, zero post-hash, path) to the ledger before signtool runs and counts intents for "at most once", so a failed signature still uses its slot; the result line follows the signature.
+
+**`scripts/e7-verify-signatures.py`, the verifier.** `<dir> --signed <list> [--identity scripts/signing-identity.json]
+[--subject DN] [--issuer DN] [--eku OID] [--allow-nested sha256]`: unpacks every installer (7-Zip) and zip with the code
+of `e7-artefacts.py`, finds every PE by content, requires each to be on `signed.sha256`, runs `signtool verify /pa /v
+/tw /all`, and fails on: a missing timestamp (no `The signature is timestamped:` line; signtool exits 2 with `SignTool
+Warning: File is not timestamped`), more than one signature, no `Hash of file (sha256):` line, a Subject DN that is not
+exactly the pinned one (compared by RDNs in order, commas inside quotes or escaped are kept), an Issuer or an EKU that
+differs from the pin when pinned. Subject, Issuer and EKUs come from `Get-AuthenticodeSignature` (signtool prints only
+a common name). `scripts/signing-identity.json` holds placeholders: the subject must be committed (the legal name as the
+certificate shows it), the issuer and EKU OID are filled after the first rehearsal. All three pins are mandatory;
+`--allow-unpinned` (the rehearsal's first run only) relaxes the issuer and EKU, never the subject. Exactly one signature
+block and a `Hash of file (sha256):` line are always required. An artefact of kind installer that is not a PE fails; a tar that cannot be read is an error; the ledger's intents and results are paired by count (a failed attempt plus a re-run is reported). Every non-PE member must be a known data file (the
+notices, `README.txt`, `portable`, `[NSIS].nsi`; the self-test builds the list from `make-zips.py`) or named with `--allow-file`; anything else fails (closed classification). Nested
+archives are found by magic, by `zipfile.is_zipfile` and `tarfile.is_tarfile` (junk in front, SFX), bzip2, zstd, wim,
+lzma, xz and ISO as well. Any member
+that is an archive or installer (zip, msix/appx, 7z, cab, OLE/msi, rar, gzip, xz, an NSIS installer that is not an
+uninstaller) fails unless its SHA-256 is given with `--allow-nested`; an allowed one gets `signtool verify` and is
+unpacked and checked in turn (three levels). `reconcile --signed f --ledger label=f ... --inputs f ... --asset
+arch=installer --uninstaller arch=sha256` (for `assemble`) requires both labels `x64` and `arm64` and a `--uninstaller` for each, and per architecture exactly one
+installer and one uninstaller ledger line, every intent line paired with its result and the reverse, every `listed` pre-hash on an input list, every post-hash on `signed.sha256`
+and every `signed.sha256` entry made by some ledger line, the installer's post-hash equal to the release asset's and the
+uninstaller's equal to the one inside the installer. Not established: that 7-Zip returns the signed uninstaller byte for
+byte (check on the first rehearsal; the `pes` check of `e7-artefacts.py` already assumes it can be listed), and that the
+NSIS `Stubs` files carry a first header (so `--stub` is optional).
+
+**The self-test** is the job `signing` of `release-checks.yml` (`scripts/release-sign-selftest.ps1`): a throwaway
+`CN=LitePack Test` certificate trusted on that runner only, removed with its key at the end, tiny PEs built with `rustc`,
+and the cases above: listed, unlisted, tools-only and already-signed files; every window refusal with its message; the
+ledger and `reconcile`; the azure pins; a down timestamp server; the verifier on good, unsigned, untimestamped,
+untrusted, wrong-subject, wrong-issuer, wrong-EKU and nested sets. No secret, no download, no `release` or `rehearsal`
+environment. An NSIS uninstaller cannot be built there, so its acceptance is a dry run on a synthetic one.
+
+**What part 2 adds:** the pinned Artifact Signing dlib and `signtool` from NuGet, on `tools.sha256`; `azure/login` over
+OIDC in `package`, behind the `release` and `rehearsal` environments; `release-sign.ps1` as Tauri's `signCommand` and
+for `package`'s own step, window variables in the bundle step's `env:`; `reconcile` and the verifier in `assemble`,
+and the verifier for the installed files in `verify`.
