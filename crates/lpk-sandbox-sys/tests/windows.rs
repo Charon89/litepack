@@ -360,6 +360,51 @@ fn registry_reach_lpac_and_restricted() {
     assert_eq!(reg(Mode::Lpac, "hklm", nt).trim(), denied);
 }
 
+/// Many first starts at once: one caller creates the profile, the others find it, and it is there
+/// afterwards. Without turns, Windows gave callers half a dozen different errors (0.0.2 showed
+/// 0x8000FFFF when 16 `lpk` processes raced), and a loser's clean-up could delete the profile.
+#[test]
+fn racing_creations_of_one_profile_all_succeed() {
+    const RACERS: usize = 16;
+    let mut failures = Vec::new();
+    for round in 0..12 {
+        // Created and deleted once: the race starts from an absent profile, and the guard deletes it.
+        let profile = Profile::new();
+        delete_appcontainer_profile(&profile.0).expect("delete the profile before the race");
+        let start = std::sync::Barrier::new(RACERS);
+        std::thread::scope(|s| {
+            let racers: Vec<_> = (0..RACERS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        create_appcontainer_profile(&profile.0)
+                    })
+                })
+                .collect();
+            let mut created = 0;
+            for r in racers {
+                match r.join().expect("a racer panicked") {
+                    Ok(new) => created += usize::from(new),
+                    Err(e) => failures.push(format!("round {round}: {e}")),
+                }
+            }
+            if created != 1 {
+                failures.push(format!("round {round}: {created} callers created it"));
+            }
+        });
+        // The profile outlives the race: no loser's clean-up took it away.
+        match create_appcontainer_profile(&profile.0) {
+            Ok(false) => {}
+            other => failures.push(format!("round {round}: after the race: {other:?}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failed: {failures:#?}",
+        failures.len()
+    );
+}
+
 /// An LPAC launch without its profile fails with the named error, not a bare "file not found".
 #[test]
 fn missing_profile_is_a_named_error() {

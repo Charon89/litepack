@@ -39,11 +39,13 @@ export function createCreator(env) {
   const { core, t, nextOp, showError, openArchive } = env;
   const count = (n) => Number(n).toLocaleString();
   // Each tier's name and one line about it (literal keys, so that the strings test sees them).
-  const tierTexts = {
+  // Read when the dialog is drawn: this factory runs before the page has its strings, and 0.0.2,
+  // which read them here, showed the keys.
+  const tierTexts = () => ({
     fast: [t("create.tier.fast"), t("create.tier.fast.about")],
     balanced: [t("create.tier.balanced"), t("create.tier.balanced.about")],
     store: [t("create.tier.store"), t("create.tier.store.about")],
-  };
+  });
   const size = (n) => {
     if (n >= GIB) {
       return `${(n / GIB).toFixed(1)} GiB`;
@@ -421,7 +423,9 @@ export function createCreator(env) {
       });
 
       const tiersBox = el("fieldset", { class: "tiers" }, el("legend", { text: t("create.tier.legend") }));
+      const texts = tierTexts();
       for (const tier of TIERS) {
+        const [name, about] = texts[tier];
         const input = el("input", { type: "radio", name: "create-tier", value: tier, checked: tier === s.tier });
         const estimate = el("span", { class: "estimate", "aria-live": "polite" });
         input.addEventListener("change", () => {
@@ -430,7 +434,7 @@ export function createCreator(env) {
           calibrate().catch(showError);
         });
         tiersBox.append(
-          el("label", { class: "card" }, input, el("span", { class: "tier-name", text: tierTexts[tier][0] }), el("span", { class: "tier-about", text: tierTexts[tier][1] }), estimate),
+          el("label", { class: "card" }, input, el("span", { class: "tier-name", text: name }), el("span", { class: "tier-about", text: about }), estimate),
         );
         cards[tier] = { input, estimate };
       }

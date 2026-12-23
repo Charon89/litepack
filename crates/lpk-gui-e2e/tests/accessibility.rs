@@ -170,12 +170,39 @@ async fn flags_clean(c: &Client, at: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The page shows no string key: a text, or a name an assistive technology reads, equal to a key of
+/// `strings/en.json` means the page asked for the string before it had the table (0.0.2's create
+/// wizard did, and showed `create.tier.fast` for "Fast").
+async fn no_string_keys(c: &Client, at: &str) -> Result<(), String> {
+    let table: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../../apps/gui/strings/en.json"))
+            .map_err(|e| format!("strings/en.json: {e}"))?;
+    let keys: Vec<&String> = table.keys().collect();
+    let script = "const keys = new Set(arguments[0]); const found = []; \
+         const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT); \
+         for (let n = walk.currentNode; n; n = walk.nextNode()) { \
+             const said = n.nodeType === Node.TEXT_NODE ? [n.data] \
+                 : ['aria-label', 'title', 'placeholder', 'alt'].map((a) => n.getAttribute(a) || ''); \
+             for (const s of said) { if (keys.has(s.trim())) { found.push(s.trim()); } } \
+         } \
+         return found;";
+    let found = c
+        .execute(script, vec![serde_json::json!(keys)])
+        .await
+        .map_err(|e| format!("{at}: looking for string keys: {e}"))?;
+    match found.as_array() {
+        Some(f) if f.is_empty() => Ok(()),
+        _ => Err(format!("{at}: the page shows string keys: {found}")),
+    }
+}
+
 /// Inject axe-core (once per session) and run it over the page as it stands; any `critical`
 /// violation is an error, the `serious` ones are printed. The page's flags are clean before the
 /// injection and after the run.
 async fn axe(c: &Client, source: &str, at: &str) -> Result<(), String> {
     tokio::time::sleep(SETTLE).await;
     flags_clean(c, &format!("{at} (before axe)")).await?;
+    no_string_keys(c, at).await?;
     let loaded = c
         .execute("return typeof window.axe === 'object';", vec![])
         .await

@@ -12,7 +12,7 @@ use std::time::Duration;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     DuplicateHandle, GetLastError, LocalFree, DUPLICATE_HANDLE_OPTIONS, ERROR_FILE_NOT_FOUND,
-    GENERIC_ALL, HANDLE, HLOCAL, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GENERIC_ALL, HANDLE, HLOCAL, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW,
@@ -48,12 +48,12 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::SystemServices::{SECURITY_DESCRIPTOR_REVISION, SE_GROUP_INTEGRITY};
 use windows::Win32::System::Threading::{
-    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-    OpenThread, ResumeThread, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    CreateMutexW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+    GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcess,
+    OpenProcessToken, OpenThread, ReleaseMutex, ResumeThread, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_ACCESS_RIGHTS,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_ACCESS_RIGHTS,
@@ -1072,8 +1072,45 @@ pub fn grant_path_access(path: &Path, sid: &str, mask: u32, inherit: bool) -> io
     result
 }
 
+/// How long a profile call waits for its turn: a creation takes tens of milliseconds.
+const PROFILE_TURN: Duration = Duration::from_secs(10);
+
+/// This thread's turn at the profile `name`, among every process of the session.
+struct ProfileTurn {
+    mutex: OwnedHandle,
+    /// The thread that took a mutex is the one that releases it.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl ProfileTurn {
+    /// `None` when there is no turn to be had (the mutex belongs to an elevated process, or its
+    /// holder hangs): the caller goes ahead without one, as before there were turns.
+    fn take(name: &str) -> Option<ProfileTurn> {
+        let w = wide(OsStr::new(&format!(r"Local\{name}.Profile")));
+        // SAFETY: `w` is NUL-terminated and outlives the call; no security attributes.
+        let mutex = owned(unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())) }.ok()?);
+        // SAFETY: `mutex` is a valid mutex handle, owned here.
+        let r = unsafe { WaitForSingleObject(raw(&mutex), PROFILE_TURN.as_millis() as u32) };
+        // Abandoned: its holder died; the mutex is this thread's all the same.
+        (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED).then(|| ProfileTurn {
+            mutex,
+            _not_send: std::marker::PhantomData,
+        })
+    }
+}
+
+impl Drop for ProfileTurn {
+    fn drop(&mut self) {
+        // SAFETY: this thread took the mutex in `take` (the guard cannot leave it).
+        let _ = unsafe { ReleaseMutex(raw(&self.mutex)) };
+    }
+}
+
 /// Create the AppContainer profile `name` (no capability). `Ok(false)` when it already existed.
+/// One caller at a time: Windows does not order concurrent creations of one profile, and the
+/// clean-up of one that lost removes the profile the others were told they have.
 pub fn create_appcontainer_profile(name: &str) -> io::Result<bool> {
+    let _turn = ProfileTurn::take(name);
     let w = wide(OsStr::new(name));
     // SAFETY: `w` is NUL-terminated and outlives the call; no capability array.
     let r = unsafe {
@@ -1099,6 +1136,7 @@ pub fn create_appcontainer_profile(name: &str) -> io::Result<bool> {
 
 /// Delete the AppContainer profile `name` (its folders and registry keys).
 pub fn delete_appcontainer_profile(name: &str) -> io::Result<()> {
+    let _turn = ProfileTurn::take(name);
     let w = wide(OsStr::new(name));
     // SAFETY: `w` is NUL-terminated and outlives the call.
     unsafe { DeleteAppContainerProfile(PCWSTR(w.as_ptr())) }.map_err(werr)
