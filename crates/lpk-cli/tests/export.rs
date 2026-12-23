@@ -385,6 +385,45 @@ fn zip_export_round_trips_with_every_method_and_the_external_tools() {
     }
 }
 
+/// An empty file followed by many directories: `sevenz-rust2` 0.23 ends the format's `EmptyFile`
+/// bits at the last empty file, so with eight or more directories after it the property was too
+/// short and 7-Zip refused the archive ("Headers Error"), which the crate's own reader and LitePack
+/// do not notice. The writer puts the empty files last.
+#[test]
+fn a_7z_export_with_directories_after_an_empty_file_opens_in_7_zip() {
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src");
+    fs::create_dir_all(src.join("a")).unwrap();
+    fs::write(src.join("a/empty-first"), b"").unwrap();
+    for i in 0..40 {
+        let d = src.join(format!("d{i:02}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("f"), prose(i, 50)).unwrap();
+    }
+    let arch = work.path().join("t.lpk");
+    let a = lpk(&["a", arch.to_str().unwrap(), src.to_str().unwrap()]);
+    assert_eq!(a.status.code(), Some(0), "{}", text(&a.stderr));
+    let want = tree(&src);
+    let out = work.path().join("t.7z");
+    let r = lpk(&["export", arch.to_str().unwrap(), out.to_str().unwrap()]);
+    assert_eq!(r.status.code(), Some(0), "{}", text(&r.stderr));
+    // Without 7-Zip here, the order alone shows it: no entry without a stream follows the file.
+    let rd = sevenz_rust2::ArchiveReader::new(
+        fs::File::open(&out).unwrap(),
+        sevenz_rust2::Password::empty(),
+    )
+    .unwrap();
+    let last = rd
+        .archive()
+        .files
+        .iter()
+        .rfind(|e| !e.has_stream())
+        .unwrap();
+    assert_eq!(last.name().replace('\\', "/"), "a/empty-first");
+    assert_eq!(rd.archive().files.len(), want.len());
+    seven_zip_round_trip(&out, None, &want);
+}
+
 #[test]
 fn sevenz_export_round_trips_with_every_method_and_the_external_tool() {
     let (work, src, arch) = archived(&["--balanced"]);
