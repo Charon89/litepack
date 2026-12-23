@@ -336,7 +336,8 @@ export function createPreview({ core, t, nextOp, session, showError }) {
       setShown(!shown);
     }
   });
-  empty();
+  // Nothing is written here: this factory runs before the page has its strings, and the pane is
+  // hidden until an archive opens, which calls `clear`.
 
   return {
     /** The focused row changed (it rests for REST_MS before it is read). */
