@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 402" width="760" height="402" role="img"><title>Photos and documents, LitePack Balanced: 65.7%; Photos and documents, LitePack Fast: 71.1%; Photos and documents, 7-Zip Ultra: 76.8%; Photos and documents, WinRAR Best, solid: 77.9%; Code, logs and backups, LitePack Balanced: 29.9%; Code, logs and backups, 7-Zip Ultra: 31.1%; Code, logs and backups, WinRAR Best, solid: 32.7%; Code, logs and backups, LitePack Fast: 38.2%</title><style>text{font-family:"Segoe UI",system-ui,-apple-system,Helvetica,Arial,sans-serif;font-size:14px;fill:#efefef}.title{font-size:17px;font-weight:600}.head{font-size:15px;font-weight:600}.soft,.name{fill:#9c9c9c}.ours{fill:#efefef;font-weight:600}.value{font-variant-numeric:tabular-nums}</style>
+<text x="0" y="24" class="title">Archive size, in % of the original files</text>
+<text x="0" y="44" class="soft">Shorter is smaller.</text>
+<text x="0" y="82" class="head">Photos and documents</text>
+<text x="166" y="111" text-anchor="end" class="name ours">LitePack Balanced</text>
+<path d="M178 96h317.9a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-317.9z" fill="#338ced"/>
+<text x="507.9" y="111" class="value ours">65.7%</text>
+<text x="166" y="143" text-anchor="end" class="name ours">LitePack Fast</text>
+<path d="M178 128h344.4a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-344.4z" fill="#338ced"/>
+<text x="534.4" y="143" class="value ours">71.1%</text>
+<text x="166" y="175" text-anchor="end" class="name">7-Zip Ultra</text>
+<path d="M178 160h372.3a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-372.3z" fill="#56626f"/>
+<text x="562.3" y="175" class="value">76.8%</text>
+<text x="166" y="207" text-anchor="end" class="name">WinRAR Best, solid</text>
+<path d="M178 192h377.7a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-377.7z" fill="#56626f"/>
+<text x="567.7" y="207" class="value">77.9%</text>
+<path d="M178 92V216" stroke="#3a424b"/>
+<text x="0" y="254" class="head">Code, logs and backups</text>
+<text x="166" y="283" text-anchor="end" class="name ours">LitePack Balanced</text>
+<path d="M178 268h142.5a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-142.5z" fill="#338ced"/>
+<text x="332.5" y="283" class="value ours">29.9%</text>
+<text x="166" y="315" text-anchor="end" class="name">7-Zip Ultra</text>
+<path d="M178 300h148.4a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-148.4z" fill="#56626f"/>
+<text x="338.4" y="315" class="value">31.1%</text>
+<text x="166" y="347" text-anchor="end" class="name">WinRAR Best, solid</text>
+<path d="M178 332h156.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-156.2z" fill="#56626f"/>
+<text x="346.2" y="347" class="value">32.7%</text>
+<text x="166" y="379" text-anchor="end" class="name ours">LitePack Fast</text>
+<path d="M178 364h183.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-183.2z" fill="#338ced"/>
+<text x="373.2" y="379" class="value ours">38.2%</text>
+<path d="M178 264V388" stroke="#3a424b"/>
+</svg>
