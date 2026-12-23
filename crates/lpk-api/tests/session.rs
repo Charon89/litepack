@@ -125,6 +125,60 @@ fn a_damaged_index_is_reported_with_and_without_the_password() {
     );
 }
 
+/// The same check reads the index frame of the generation that is open: the newest one of an
+/// archive that was added to, and an earlier one.
+#[test]
+fn every_generation_of_a_sealed_archive_checks_without_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("grown-src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a.txt"), vec![b'a'; 100_000]).unwrap();
+    let a = dir.path().join("grown.lpk");
+    let credentials = Credentials::password("pw");
+    let s = CreateSettings {
+        recovery: 10,
+        seal: Some(Seal {
+            suite: Suite::AesGcm,
+            listable: false,
+            credentials: credentials.clone(),
+        }),
+        ..CreateSettings::default()
+    };
+    lpk_api::create(&Sources::contents_of(&src), &a, &s, &Monitor::default()).unwrap();
+    let first_end = std::fs::metadata(&a).unwrap().len() as usize;
+    std::fs::write(src.join("b.txt"), vec![b'b'; 100_000]).unwrap();
+    let grow = CreateSettings {
+        recovery: 10,
+        ..CreateSettings::default()
+    };
+    lpk_api::append(&a, &src, &grow, Some(&credentials), &Monitor::default()).unwrap();
+
+    let check = |generation: Option<u64>| {
+        let o = OpenOptions {
+            generation,
+            ..Default::default()
+        };
+        let s = Session::open(&a, &o).unwrap();
+        s.check(&Monitor::default()).map(|r| r.shards_damaged)
+    };
+    assert_eq!(check(None).unwrap(), 0, "the newest generation, intact");
+    assert_eq!(check(Some(0)).unwrap(), 0, "the first generation, intact");
+
+    // Damage in the first generation's index is the first generation's alone.
+    let good = std::fs::read(&a).unwrap();
+    let mut bytes = good.clone();
+    bytes[first_end - 133 - 40] ^= 1;
+    std::fs::write(&a, &bytes).unwrap();
+    assert_eq!(check(Some(0)).unwrap_err().class, Class::Damaged);
+    assert!(check(None).is_ok(), "the newest generation does not use it");
+    let mut bytes = good.clone();
+    let at = bytes.len() - 133 - 40;
+    bytes[at] ^= 1;
+    std::fs::write(&a, &bytes).unwrap();
+    assert_eq!(check(None).unwrap_err().class, Class::Damaged);
+    assert!(check(Some(0)).is_ok(), "the first generation is whole");
+}
+
 #[test]
 fn extract_smart_destination_ids_and_history() {
     let dir = tempfile::tempdir().unwrap();

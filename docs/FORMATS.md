@@ -10,7 +10,7 @@ never by extension. Source of the design: `docs/notes/e4-design.md` §3; the dec
 | Format | WinRAR | 7-Zip | Route | Named gaps (reason) |
 |---|---|---|---|---|
 | ZIP, JAR (and EPUB, Office, APK as ZIP) | yes | yes | pure Rust (`zip`) | encrypted bzip2/zstd members; spanned `.z01` sets; WinZip JPEG, WavPack methods |
-| 7z | yes | yes | pure Rust (`sevenz-rust2`) | BZIP2, zstd, Deflate64, LZS, Lizard coders |
+| 7z | yes | yes | pure Rust (`sevenz-rust2`) | LZS, Lizard, Swap2, Swap4 coders; more than 32 coders in a block |
 | tar | yes | yes | pure Rust (`tar`) | GNU sparse members; devices and FIFOs left out |
 | gzip, bzip2, xz, lzma, zstd, lzip | yes (gz, bz2, xz, zst, lz) | yes | pure Rust | the bzip2 stream CRC is not checked |
 | RAR 4 (2.9–4.x) | yes | yes | libarchive worker (volumes `.rNN` and `.partN.rar`, SFX) | encrypted (headers or data); solid archives; RAR 1.5/2.x compression; filters inside PPMd data |

@@ -22,7 +22,12 @@ changes let it lend them.
 2. **AES data ends at its declared size.** AES pads its data with zeros to 16 bytes. `stack_decoder` ends an AES
    coder's output at the unpacked size its header states, so the next coder does not read the padding as data. The
    crate's own decoders ignore what follows their end mark; the worker's bzip2 decoder refuses it.
+3. **At most 32 coders in a block.** `read_block` in `src/reader.rs` refuses a block that states more, as
+   `Unsupported`. Each coder's decoder is nested in the next one's reads, so a crafted header with thousands of coders
+   exhausted the stack and ended the process. The crate had this limit only for blocks with multi-stream coders (BCJ2);
+   now it holds for every block, the packed header's included.
 
 ## Changes to the package
 - `Cargo.toml`: the `[[example]]` and `[[test]]` sections are removed, and `examples/`, `tests/`, `.github/`,
-  `CHANGELOG.md`, `Cargo.lock` and `rustfmt.toml` are not carried. `Cargo.toml.orig` is upstream's.
+  `CHANGELOG.md`, `Cargo.lock`, `rustfmt.toml`, `.gitattributes`, `.gitignore` and `.cargo_vcs_info.json` are not
+  carried. `Cargo.toml.orig` is upstream's.

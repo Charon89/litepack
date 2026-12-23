@@ -1031,6 +1031,12 @@ impl Archive {
         let mut block = Block::default();
 
         let num_coders = bounded_count(read_variable_u64(header)?, limit, "num coders")?;
+        // LitePack change 3: every coder is a decoder nested in the next one's reads, so a long
+        // chain exhausts the stack. The limit is the one `build_decode_stack2` has.
+        const MAX_CODER_COUNT: usize = 32;
+        if num_coders > MAX_CODER_COUNT {
+            return Err(Error::unsupported(format!("Too many coders: {num_coders}")));
+        }
         let mut coders = Vec::with_capacity(num_coders);
         let mut total_in_streams: u64 = 0;
         let mut total_out_streams: u64 = 0;

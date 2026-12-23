@@ -16,9 +16,14 @@ The dialog says "Checking the recovery records of NAME…" and shows progress wi
 
 ## What a repair cannot fix
 
-The recovery records cover the files and their names. They do not cover the archive's index, a small part at the very
-end of the file. An archive whose end is damaged or missing (a download that stopped early, for example) does not
-open, and no repair can rebuild it. Keep a second copy of anything you cannot lose.
+The recovery records cover the files and their names. They do not cover:
+
+- **The archive's index,** a small part at the very end of the file. An archive whose end is damaged or missing (a
+  download that stopped early, for example) does not open, and no repair can rebuild it.
+- **Files that a later update added without recovery records.** A check does not look at them either: use
+  [Test](test.md).
+
+Keep a second copy of anything you cannot lose.
 
 ## Repair
 

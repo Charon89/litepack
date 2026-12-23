@@ -606,3 +606,79 @@ fn damaged_archives_are_refused_without_a_panic() {
     }
     assert!(refused > 0);
 }
+
+/// A 7z number (one to three bytes here).
+fn sz_number(n: usize) -> Vec<u8> {
+    match n {
+        0..=0x7f => vec![n as u8],
+        0x80..=0x3fff => vec![0x80 | (n >> 8) as u8, n as u8],
+        _ => vec![0xc0 | (n >> 16) as u8, n as u8, (n >> 8) as u8],
+    }
+}
+
+/// A 7z file whose one block chains `coders` coders of `method`: the block of its one member, or
+/// the block of its packed header.
+fn sz_chain(coders: usize, method: &[u8], packed_header: bool) -> Vec<u8> {
+    let pack = [b"BZh9".as_slice(), &[0; 60]].concat();
+    let mut streams = vec![0x06, 0];
+    streams.extend([sz_number(1), vec![0x09], sz_number(pack.len()), vec![0]].concat());
+    streams.extend([0x07, 0x0b, 1, 0]);
+    streams.extend(sz_number(coders));
+    for _ in 0..coders {
+        streams.push(method.len() as u8);
+        streams.extend(method);
+    }
+    for i in 0..coders - 1 {
+        streams.extend([sz_number(i), sz_number(i + 1)].concat());
+    }
+    streams.push(0x0c);
+    streams.extend(vec![5; coders]);
+    streams.push(0);
+    let header = if packed_header {
+        [vec![0x17], streams, vec![0]].concat()
+    } else {
+        let files = [0x05, 1, 0x11, 5, 0, b'a', 0, 0, 0, 0, 0];
+        [vec![0x01, 0x04], streams, vec![0x08, 0, 0], files.to_vec()].concat()
+    };
+    let start = [
+        (pack.len() as u64).to_le_bytes().as_slice(),
+        &(header.len() as u64).to_le_bytes(),
+        &crc32fast::hash(&header).to_le_bytes(),
+    ]
+    .concat();
+    [
+        b"7z\xbc\xaf\x27\x1c\x00\x04".as_slice(),
+        &crc32fast::hash(&start).to_le_bytes(),
+        &start,
+        &pack,
+        &header,
+    ]
+    .concat()
+}
+
+/// Every coder of a chain is a decoder inside the next one's reads, so a header that chains
+/// thousands of them would exhaust the stack and end the worker. More than 32 are refused.
+#[test]
+fn a_long_chain_of_7z_coders_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("chain.7z");
+    let bzip2: &[u8] = &[4, 2, 2];
+    for (method, packed_header) in [
+        (bzip2, false),
+        (&[4, 1, 8], false),
+        (&[4, 1, 9], false),
+        (&[4, 0xf7, 0x11, 1], false),
+        (bzip2, true),
+    ] {
+        for coders in [33, 10_000] {
+            std::fs::write(&p, sz_chain(coders, method, packed_header)).unwrap();
+            let e = read_all(&p, "7z", None).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Unsupported, "{coders} {method:?}: {e:?}");
+            assert!(e.message.contains("Too many coders"), "{e:?}");
+        }
+    }
+    // 32 are tried, and fail at the data, which is no bzip2 stream.
+    std::fs::write(&p, sz_chain(32, bzip2, false)).unwrap();
+    let e = read_all(&p, "7z", None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Corrupt, "{e:?}");
+}
