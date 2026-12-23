@@ -224,7 +224,7 @@ jobs:
               exit 1
             fi
           done
-          grep -qF '"pubkey": "E7-7 replaces this with the release signing public key"' crates/lpk-gui/tauri.conf.json
+          grep -qF '"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgzOTJDRjJBOTc1MzRBRTUKUldUbFNsT1hLcytTZzA4aW8xNmdsZ1FscitHN3ErQjZNVDdhTDBla2diN0pNMWJTeFhCNytuSjgK"' crates/lpk-gui/tauri.conf.json
           grep -qF '"endpoints": ["https://github.com/Charon89/litepack/releases/latest/download/latest.json"]' crates/lpk-gui/tauri.conf.json
           if grep -q 'update-e2e\|127.0.0.1' crates/lpk-gui/tauri.conf.json; then
             echo "the shipped tauri.conf.json names the test build" >&2
