@@ -81,7 +81,7 @@ The GUI is built with the Tauri CLI. Install it with `cargo install tauri-cli --
 **The zips.** After those builds, from the repository root (the version is the one in `Cargo.toml`):
 
 ```
-python scripts/make-zips.py --bin target/release --arch x64 --version 0.0.1 --timestamp $(git log -1 --format=%ct) --out dist
+python scripts/make-zips.py --bin target/release --arch x64 --version 0.0.2 --timestamp $(git log -1 --format=%ct) --out dist
 ```
 
 This writes the portable zip and the command-line zip into `dist/`. The timestamp, here the commit's time, is the one

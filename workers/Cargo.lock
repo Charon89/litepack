@@ -414,7 +414,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lpk-foreign"
-version = "0.0.2-rc.1"
+version = "0.0.2"
 dependencies = [
  "blake3",
  "bzip2-rs",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-procstat-sys"
-version = "0.0.2-rc.1"
+version = "0.0.2"
 dependencies = [
  "libc",
  "windows",
@@ -439,14 +439,14 @@ dependencies = [
 
 [[package]]
 name = "lpk-proto"
-version = "0.0.2-rc.1"
+version = "0.0.2"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "lpk-sandbox-sys"
-version = "0.0.2-rc.1"
+version = "0.0.2"
 dependencies = [
  "libc",
  "windows",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-worker"
-version = "0.0.2-rc.1"
+version = "0.0.2"
 dependencies = [
  "blake3",
  "crc32fast",

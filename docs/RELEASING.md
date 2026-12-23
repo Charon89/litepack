@@ -43,8 +43,9 @@ The icons in `crates/lpk-gui/icons` are a generated placeholder (`icons/make-pla
 - **Endpoint and key.** `tauri.conf.json`'s `plugins.updater`: one HTTPS endpoint,
   `https://github.com/Charon89/litepack/releases/latest/download/latest.json`, `requireSignedVersion: true`,
   `windows.installMode: passive`, no `allowDowngrades` and no `dangerous*` option (a config test asserts all of
-  this). The `pubkey` stays a placeholder until E7-1 supplies the owner's minisign public key; until then the gate
-  makes no request at all.
+  this). The `pubkey` is the owner's minisign public key (E7-1), since 0.0.2; it is pinned in `ci.yml` as well, so a
+  change of the key every installed copy trusts takes two edits. Before it was the placeholder `PLACEHOLDER_KEY`, with
+  which the gate makes no request at all; `v0.0.2-rc.1` was built with that.
 - **Flow.** With **Check for updates** on, the check runs once the window is up, at most once a day: the day is
   recorded in `update.json` in the local state folder before the request, so a failed check waits for tomorrow;
   when the day cannot be recorded (no state folder, a failed write) no check is made. The day is the UTC day of the
@@ -81,11 +82,10 @@ The icons in `crates/lpk-gui/icons` are a generated placeholder (`icons/make-pla
   newer version are each refused; a `url` off the release prefix is refused before any download (the server sees
   only `latest.json`); with the check off, the server sees no request; and the check runs once a day and does not
   offer a skipped version.
-- **End to end (test 6, CI job `updater-e2e`).** Two test installers, N (the workspace version) and N+1 (0.0.2; the job still names it literally, so it must derive N+1 from N, as the
-  `installer` job does, before the workspace reaches 0.0.2 final), built with the
+- **End to end (test 6, CI job `updater-e2e`).** Two test installers, N (the workspace version) and N+1 (N's patch bumped, as in the `installer` job), built with the
   `update-e2e` feature and `tauri.update-e2e.conf.json` chained after `tauri.nsis.conf.json` (tauri-cli 2.12.4 takes
   `--config` more than once), hold a key pair the job generates with `tauri signer generate` and deletes at its end.
-  N+1 is signed with `tauri signer sign --app-version 0.0.2` and served with `latest.json` from a Python server on
+  N+1 is signed with `tauri signer sign --app-version <N+1>` and served with `latest.json` from a Python server on
   `127.0.0.1:8737`. A payload with one byte flipped is refused first (nothing installs); then the hook
   (`LPK_GUI_UPDATE_E2E`) presses Install, and the job requires the steps check, download, verified, quit, install in
   that order, N+1's binaries, the registration and `Path`, the settings kept, and no residue after the uninstall.
@@ -102,7 +102,14 @@ The icons in `crates/lpk-gui/icons` are a generated placeholder (`icons/make-pla
   starts) appends a bounded local note to `crash.log` in the local state folder (portable: `data\`): the error, which can name a file
   path, and where in the code it happened; the last 8 at most, under 64 KiB; nothing is sent, and the uninstaller
   removes the folder. Test 6 fails on such a note, and on any non-zero exit of the installed `lpk-gui.exe` (4689).
-- **Signing `latest.json`.** The owner's offline step (`scripts/updater-sign.sh`) belongs to E7-2.
+- **The release's update files.** `scripts/updater-sign.py sign <version> --key <path>` is the owner's step, run on the
+  owner's machine once the draft of a final version exists: it downloads the draft's two installers, checks them against
+  `SHA256SUMS` and their attestations (made by `release.yml` from that tag), asks for the key's password once, signs both
+  with `cargo tauri signer sign --app-version`, checks both signatures with its own Ed25519 verifier against the
+  committed public key, writes `latest.json` and uploads the three files to the draft. `scripts/updater-sign.py verify
+  <version>` repeats every check without a key; run it before publishing. Neither publishes. The secret key and its
+  password stay with the owner: on removable media, with a copy in a password manager, never in git, on GitHub or in an
+  agent's session. Losing either ends automatic updates for every installed copy (design section 6).
 
 ## Licence checks of the GUI
 
@@ -522,7 +529,7 @@ confirmed again on a signed installer.
 
 ## Accounts (E7-1)
 
-Status as of 2026-12-20, from PLAN's E7-1 and D-176. No Azure subscription, tenant, client or object ID, signing
+Status as of 2026-12-22, from PLAN's E7-1 and D-176. No Azure subscription, tenant, client or object ID, signing
 account name or endpoint is in the repository: they live only as secrets of the two GitHub environments and in the
 owner's Azure portal. (The profile name `litepack-test` is public already, in D-176, PLAN and STATUS.)
 
@@ -533,12 +540,12 @@ owner's Azure portal. (The profile name `litepack-test` is public already, in D-
 | Entra apps | Done | Two single-tenant app registrations, `litepack-release` and `litepack-rehearsal`; no secret, certificate or API permission. |
 | GitHub environments | Done | `release`: the owner as required reviewer, deployment policy tags `v*` only. `rehearsal`: no reviewer, branches only, no tags. Six secrets each (client, tenant and subscription IDs, endpoint, account and profile names). |
 | Rehearsal federated credential and signer role | Done | Written from the subject a run prints; the Certificate Profile Signer role on the test profile only. Rehearsals 50614098519 and 50619137555 signed and verified (D-182). |
-| `release` federated credential and signer role | Waiting for E7-3 part 2b | Written only after part 2b's conditions (D-182) are met; the role on the production profile only. |
+| `release` federated credential and signer role | Done 2026-12-20 | One federated credential with the exact subject `repo:Charon89@46615932/litepack@1400796298:environment:release`; the Certificate Profile Signer role on the production profile only. |
 | `v*` tag ruleset | Done 2026-12-20 | The ruleset restricts creating, moving (updating) and deleting `v*` tags to the repository administrator (D-182 condition 10). |
 | Product name and package identity | Open | Fixed before E6-3 and E7-4 (the installer's and the package's identifiers). |
 | Trademark search | Open | The owner's; pending with the product name. |
 | Microsoft Store account | Open | Not created. Needs the publisher name and package identity first. |
-| minisign key pair | Open | Generated by the owner offline; the public key is committed (it replaces the updater's placeholder `pubkey`, E7-7) and the secret key never enters git. Acceptance: `git log --all -S` for the secret-key header, plain and base64 (as Tauri's signer writes it), finds nothing. |
+| minisign key pair | Done 2026-12-22 | Made by the owner with `cargo tauri signer generate`; key id `8392CF2A97534AE5`. The public key is in `tauri.conf.json` and pinned in `ci.yml` (0.0.2 on); the secret key, protected by a password, and its backups stay with the owner and never enter git. LitePack's alone, shared with no other product. |
 | Export-control note | Drafted | `docs/notes/export-control.md`; a note, not legal advice, with a list of points for the owner to confirm. |
 | Signed test file and its `signtool verify` output | Open | A file signed with the production profile, the verify output committed (no certificate material). Production signing has not happened yet; `scripts/signing-identity.json` stays unpinned until it does. |
 
@@ -709,8 +716,8 @@ signtool's output, drops a `"Metadata":` block whose `{` is on the next line, an
 installer wrote (found by content, `uninstall.exe` included) to be on it.
 
 **What part 2b-2 adds** (below): the `v*` tag trigger and the `release` mode, the production pins, the `attest` and
-`draft` jobs and the release procedure. The updater signature (minisign, `latest.json`) is still the owner's offline step
-for a final version (`scripts/updater-sign.sh` does not exist yet).
+`draft` jobs and the release procedure. The updater signature (minisign, `latest.json`) is the owner's step
+for a final version (`scripts/updater-sign.py`).
 
 ### Releasing from a tag (E7-3 part 2b-2, E7-2 part 2, E8-6, E8-8)
 
@@ -784,9 +791,14 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
 6. **Verify the attestations locally:** `gh attestation verify <file> --repo Charon89/litepack` for an installer and a zip
    from the draft, and for a PE taken out of one (E8-6).
 7. **E8-4's round trip and E8-7's statement** (the memory-safety statement in the notes) are the owner's, before publishing.
-8. **For a final version only:** offline, sign each installer with the updater key (minisign) and write `latest.json`, and
-   add both to the draft.
-9. **Publish** the draft by hand; this workflow never does.
+8. **For a final version only,** the owner runs `python -I scripts/updater-sign.py sign <version> --key <path>` (the two
+   installers' minisign signatures and `latest.json`, uploaded to the draft), then anyone runs `python -I
+   scripts/updater-sign.py verify <version>`. Run `sign` in PowerShell or Windows Terminal: Git Bash's own window can show
+   the password.
+9. **Publish** the draft by hand, with its notes written (the workflow's text says it is a draft) and, for a final version,
+   as the latest release (`gh release edit v<version> --draft=false --latest`): installed copies read `latest.json` from
+   the latest release, and without that mark they never see it. Then run `updater-sign.py verify <version>` again, which
+   also checks that mark. This workflow never publishes.
 
 **A failed tag run.** A version is spent once `sign` has uploaded anything. A run that stopped before that (a `preflight`
 failure, a rejected or late approval, `sign` failing before its first upload, as the `leaf` check does) has spent nothing:

@@ -1,7 +1,7 @@
 {
   "productName": "LitePack",
   "mainBinaryName": "lpk-gui",
-  "version": "0.0.2-rc.1",
+  "version": "0.0.2",
   "identifier": "org.litepack.gui",
   "build": {
     "frontendDist": "../../apps/gui"
@@ -17,7 +17,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "E7-7 replaces this with the release signing public key",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgzOTJDRjJBOTc1MzRBRTUKUldUbFNsT1hLcytTZzA4aW8xNmdsZ1FscitHN3ErQjZNVDdhTDBla2diN0pNMWJTeFhCNytuSjgK",
       "endpoints": ["https://github.com/Charon89/litepack/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": {
