@@ -11,13 +11,18 @@ moved out of the source tree by scripts/e7-release-build.sh) is named `<binary>_
 `<binary>_cdylib.cdx.json` by cargo-cyclonedx. The six shipped binaries' (SHIPPED: lpk, lpk-check, lpk-worker,
 lpk-worker-libarchive, lpk_shell, lpk-gui) are written to `<out>/<binary>.cdx.json` with the checkout `<checkout>`
 (as `cygpath -m` prints it) rewritten to `/lpk` in every string, in every spelling (separators, percent-encoding,
-letter case; R394), and re-serialised with an indent of two; the SBOMs of the workspace's binaries that are not
+letter case; R394), given a serial number (below), and re-serialised with an indent of two; the SBOMs of the workspace's binaries that are not
 shipped (NOT_SHIPPED: the bench, the test helpers) are left out by name. It fails, writing nothing, on a shipped SBOM
 missing or found twice, on an SBOM of any other binary (an extra one: a new binary target must be classed here
 first), on `<out>` not empty, and on an SBOM that is not valid (below), the checkout, the cargo home and the user
 profile (from the environment) forbidden in it.
 
-Valid: JSON with `bomFormat` "CycloneDX" and `specVersion` SPEC_VERSION (the `--spec-version` the build passes),
+The serial number: cargo-cyclonedx writes none under SOURCE_DATE_EPOCH (it would be random), but `actions/attest` takes
+no CycloneDX SBOM without one (release run 51230682779). `collect` sets a UUID of the SBOM's own content (version 5, over
+the SHA-256 of the document without it), so the same build still gives the same bytes.
+
+Valid: JSON with `bomFormat` "CycloneDX" and `specVersion` SPEC_VERSION (the `--spec-version` the build passes), the
+`serialNumber` its content gives,
 `metadata.component.name` the binary's name and its `version` the release's, a `dependencies` entry whose `ref` is
 `metadata.component.bom-ref`, a non-empty `components` list (for lpk-gui holding `tauri-plugin-updater`, the marker
 of its updater feature as built), the `cdx:rustc:sbom:target:triple` property of `metadata` the target triple it was
@@ -42,6 +47,7 @@ import re
 import shutil
 import sys
 import tempfile
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -124,9 +130,16 @@ def strings(node):
             yield from strings(v)
 
 
+def serial_number(doc):
+    """The `serialNumber` of the SBOM `doc`: a UUID of its content without that field, the same for the same content."""
+    rest = {k: v for k, v in doc.items() if k != "serialNumber"}
+    digest = hashlib.sha256(json.dumps(rest, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, 'https://github.com/Charon89/litepack/sbom/' + digest)}"
+
+
 def rewrite(data, root):
     """The SBOM bytes `data` with the checkout `root`, in every spelling, replaced by REMAP in every string (keys
-    included); re-serialised as JSON with an indent of two and a final line end."""
+    included) and the serial number of the result; re-serialised as JSON with an indent of two and a final line end."""
     pat = path_pattern(root)
 
     def walk(node):
@@ -142,7 +155,13 @@ def rewrite(data, root):
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
         raise Fail(f"not JSON ({e})")
-    return (json.dumps(walk(doc), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    doc = walk(doc)
+    if isinstance(doc, dict):
+        serial = serial_number(doc)
+        doc = {k: v for k, v in doc.items() if k != "serialNumber"}
+        head = {k: doc.pop(k) for k in ("bomFormat", "specVersion") if k in doc}
+        doc = {**head, "serialNumber": serial, **doc}
+    return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def problems(data, binary, triple, version, forbidden=()):
@@ -181,6 +200,8 @@ def problems(data, binary, triple, version, forbidden=()):
         out.append(f"bomFormat is {doc.get('bomFormat')!r}, not 'CycloneDX'")
     if doc.get("specVersion") != SPEC_VERSION:
         out.append(f"specVersion is {doc.get('specVersion')!r}, not {SPEC_VERSION!r}")
+    if doc.get("serialNumber") != serial_number(doc):
+        out.append(f"serialNumber is {doc.get('serialNumber')!r}, not its content's {serial_number(doc)!r}")
     meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
     comp = meta.get("component") if isinstance(meta.get("component"), dict) else {}
     if comp.get("name") != binary:
@@ -436,20 +457,41 @@ def self_test():
     FORBID = [("the checkout root", ROOT), ("the cargo home", "C:/Users/runner/.cargo"),
               ("the user profile", "C:/Users/runner")]
 
+    def sealed(data):
+        """`data` with its content's serial number, as `collect` leaves it."""
+        doc = json.loads(data)
+        return json.dumps({**doc, "serialNumber": serial_number(doc)}, indent=2).encode()
+
     def f(binary, triple=X, **kw):
-        return fake(binary, triple, version=V, **kw)
+        return sealed(fake(binary, triple, version=V, **kw))
 
     ok("the zip's name", zip_name(V) == "litepack-0.1.0-sbom.zip")
     ok("a bad version is refused", raises(zip_name, "../x", contains="unusable version"))
     ok("valid: no problems", problems(f("lpk"), "lpk", X, V) == [])
     ok("valid: the GUI with its updater", problems(f("lpk-gui"), "lpk-gui", X, V) == [])
     ok("not JSON fails", problems(b"<bom/>", "lpk", X, V)[0].startswith("not JSON"))
+    # The serial number (release run 51230682779): what actions/attest v4.2.2 asks of a CycloneDX SBOM is a non-empty
+    # bomFormat, serialNumber and specVersion.
+    bare = fake("lpk", X, version=V)
+    ok("an SBOM without a serial number fails", any(p.startswith("serialNumber is None") for p in
+                                                    problems(bare, "lpk", X, V)))
+    given = json.loads(rewrite(bare, ROOT))
+    ok("rewrite gives it its content's, in CycloneDX's form, first with the format's two fields",
+       re.fullmatch(r"urn:uuid:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", given["serialNumber"]) is not None
+       and list(given)[:3] == ["bomFormat", "specVersion", "serialNumber"])
+    ok("the same content gives the same bytes, a random serial number replaced",
+       rewrite(json.dumps({**json.loads(bare), "serialNumber": "urn:uuid:x"}).encode(), ROOT) == rewrite(bare, ROOT))
+    ok("another architecture's SBOM has another serial number",
+       json.loads(rewrite(fake("lpk", A, version=V), ROOT))["serialNumber"] != given["serialNumber"])
+    changed = json.dumps({**given, "version": 2}).encode()
+    ok("a serial number of other content fails", any(p.startswith("serialNumber is 'urn:uuid:") for p in
+                                                     problems(changed, "lpk", X, V)))
     ok("a wrong spec version fails", problems(f("lpk", spec="1.3"), "lpk", X, V) ==
        ["specVersion is '1.3', not '1.5'"])
     ok("the other triple fails", "cdx:rustc:sbom:target:triple" in problems(f("lpk", A), "lpk", X, V)[0])
     ok("an SBOM with no components fails", problems(f("lpk", components=[]), "lpk", X, V) == ["no components"])
-    ok("a GUI SBOM without the updater fails", problems(fake("lpk-gui", X, version=V, components=[
-        {"type": "library", "name": "tauri", "version": "2.12.5"}]), "lpk-gui", X, V) ==
+    ok("a GUI SBOM without the updater fails", problems(sealed(fake("lpk-gui", X, version=V, components=[
+        {"type": "library", "name": "tauri", "version": "2.12.5"}])), "lpk-gui", X, V) ==
        [f"no component {GUI_UPDATER} (the GUI's updater feature, as built)"])
     ok("no dependencies entry for the binary fails", problems(f("lpk", deps=False), "lpk", X, V) ==
        ["no dependencies entry for metadata.component's bom-ref 'path+file:///lpk/crates/lpk#0.1.0'"])
@@ -486,8 +528,8 @@ def self_test():
     # R397: every component an object with a string type and name.
     ok("a null component fails", problems(f("lpk", components=[None]), "lpk", X, V) ==
        ["1 component(s) not an object with a string type and name, the first components[0]"])
-    ok("a component whose name is a list fails, without a crash", problems(fake("lpk-gui", X, version=V, components=[
-        {"type": "library", "name": GUI_UPDATER}, {"type": "library", "name": ["x"]}]), "lpk-gui", X, V) ==
+    ok("a component whose name is a list fails, without a crash", problems(sealed(fake("lpk-gui", X, version=V, components=[
+        {"type": "library", "name": GUI_UPDATER}, {"type": "library", "name": ["x"]}])), "lpk-gui", X, V) ==
        ["1 component(s) not an object with a string type and name, the first components[1]"])
     ok("a component without a type fails", problems(f("lpk", components=[{"name": "x"}]), "lpk", X, V) ==
        ["1 component(s) not an object with a string type and name, the first components[0]"])
@@ -534,7 +576,7 @@ def self_test():
             for b in SHIPPED + NOT_SHIPPED:
                 kind = "cdylib" if b == "lpk_shell" else "bin"
                 sub = {"lpk-worker": "workers/lpk-worker", "lpk": "crates/lpk-cli"}.get(b, f"crates/{b}")
-                files[f"{sub}/{b}_{kind}{SUFFIX}"] = f(b, t, root=ROOT)
+                files[f"{sub}/{b}_{kind}{SUFFIX}"] = fake(b, t, version=V, root=ROOT)
             if change:
                 files = change(files)
             for n, data in files.items():

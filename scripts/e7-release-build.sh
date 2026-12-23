@@ -50,7 +50,8 @@ cargo cyclonedx --version > /dev/null 2>&1 ||
   { echo "error: the SBOMs need cargo-cyclonedx (\`cargo install --locked --version =\$CARGO_CYCLONEDX_VERSION cargo-cyclonedx\`, the version in scripts/release-tools.env)" >&2; exit 2; }
 cargo cyclonedx --version
 sbom=(cargo cyclonedx -q --describe binaries --format json --spec-version 1.5 --target "$triple")
-# No serial number and the source commit's time as the timestamp: the same commit gives the same SBOMs.
+# No random serial number (e7-sboms.py collect sets one of the content) and the source commit's time as the timestamp:
+# the same commit gives the same SBOMs.
 SOURCE_DATE_EPOCH="$(git -C "$root" log -1 --format=%ct)"
 export SOURCE_DATE_EPOCH
 tree_sboms() { find "$root/crates" "$root/workers" -name target -prune -o -name '*.cdx.json' -print; }

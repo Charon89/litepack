@@ -338,7 +338,7 @@ credential, no OIDC token and no cache. Every action is pinned by its 40-hex com
   --auditable --gui` for the target (x64 also runs `check-worker-symbols.sh`) and writes `unsigned.sha256` for the six
   PEs. Each job checks the tools against their list and the list against `tools`' output first. Then (part 1d) it runs
   `cargo cyclonedx --describe binaries --format json --spec-version 1.5 --target <triple>` three times, with
-  `SOURCE_DATE_EPOCH` the commit time (so no serial number and a fixed timestamp): in the root workspace with its
+  `SOURCE_DATE_EPOCH` the commit time (so no random serial number and a fixed timestamp): in the root workspace with its
   default features, for `lpk-gui` with the features tauri-cli builds it with (`--no-default-features --features
   "updater tauri/custom-protocol"`; the script stops if the GUI's default features change), and in `workers/` with its
   default features (never `faults`). cargo-cyclonedx has no `--locked`, so the script then requires `Cargo.lock` and
@@ -494,7 +494,9 @@ the checkout's path is rewritten to `/lpk`, the prefix `repro-build.sh` remaps t
 rewrite covers every string, in every spelling cargo-cyclonedx writes it: the `path+file:///<checkout>/...`
 `bom-ref`s and every `ref` and `dependsOn` naming them (so references stay consistent), and the percent-encoded,
 backslashed `download_url` inside the package URL of `lpk-proto` and `lpk-sandbox-sys`, which the `workers/` run
-reaches outside its own workspace (`file:///lpk\crates\lpk-proto`). The JSON is re-serialised with an indent of two.
+reaches outside its own workspace (`file:///lpk\crates\lpk-proto`). `collect` sets the serial number, a UUID of the
+SBOM's own content: `actions/attest` takes no CycloneDX SBOM without one (release run 51230682779), and a random one would
+end the reproducible bytes. The JSON is re-serialised with an indent of two.
 `collect` then fails if any string still holds the checkout, the cargo home, the user profile or any other Windows
 absolute path, plain or percent-encoded. Each SBOM holds the binary as `metadata.component` (its version the
 release's), every crate it depends on for that target as a component with its version, licence and package URL, and
@@ -802,7 +804,8 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
 
 **A failed tag run.** A version is spent once `sign` has uploaded anything. A run that stopped before that (a `preflight`
 failure, a rejected or late approval, `sign` failing before its first upload, as the `leaf` check does) has spent nothing:
-the admin may delete the tag and push it again at the same commit. A failed tag run that is past that point is never
+the admin may delete the tag and push it again, at the same commit or, while no signed file and no attestation of that
+version exists, at the commit that fixes the failure. A failed tag run that is past that point is never
 re-pushed: delete nothing and move no tag; the next attempt uses the next `-rc.N` (or PATCH). The owner may delete the failed run's
 artifacts (in a release run every artifact is kept one day only, `retention-days: 1`, because the draft release holds the
 assets; the other modes keep their longer retention). A transient failure of a single job that has uploaded nothing
