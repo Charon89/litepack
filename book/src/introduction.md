@@ -57,8 +57,8 @@ A smaller archive can take longer to make. For the photos and documents above:
 **Fast** suits everyday use. Choose **Balanced** when size matters more than time. LitePack is not the smallest or the
 fastest for every kind of file: for music, for example, 7-Zip and WinRAR make smaller archives.
 
-Measured on 30 October 2026 with a development build, on an Intel Core Ultra 9 285K with Windows 11. The mixes combine
-several kinds of files, and some speeds rest on a single run. The [benchmark results](bench/results.md) have every
+Measured on 28 and 30 October 2026 with development builds, on an Intel Core Ultra 9 285K with Windows 11. The mixes
+combine several kinds of files, and some speeds rest on a single run. The [benchmark results](bench/results.md) have every
 tool, setting and kind of file; the numbers here come from
 [this report](https://github.com/Charon89/litepack/blob/main/bench/reports/phase1-2026-10-30-full.md).
 
