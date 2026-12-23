@@ -127,18 +127,28 @@ def ed25519_valid(public, message, signature):
 # --- minisign, as Tauri wraps it (the whole text file in base64) ------------------------------------
 
 
-def _unwrap(text, what):
+def _base64(text, what):
+    """Strict: only the canonical encoding, as the updater's decoder takes it."""
     try:
-        return base64.b64decode(text.strip(), validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError) as e:
-        raise Refused(f"{what} is not base64 of a text file: {e}") from None
+        raw = base64.b64decode(text, validate=True)
+    except ValueError:
+        raise Refused(f"{what} is not base64") from None
+    if base64.b64encode(raw).decode("ascii") != text:
+        raise Refused(f"{what} is not canonical base64")
+    return raw
+
+
+def _lines(text, what):
+    """The lines of the text file in `text`, split at line feeds alone, as Rust's `lines` does."""
+    try:
+        inner = _base64(text.strip(), what).decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"{what} is not a text file") from None
+    return [line.removesuffix("\r") for line in inner.removesuffix("\n").split("\n")]
 
 
 def _blob(line, size, what):
-    try:
-        raw = base64.b64decode(line.strip(), validate=True)
-    except ValueError:
-        raise Refused(f"{what} is not base64") from None
+    raw = _base64(line, what)
     if len(raw) != size:
         raise Refused(f"{what} has {len(raw)} bytes, not {size}")
     return raw
@@ -146,7 +156,7 @@ def _blob(line, size, what):
 
 def public_key(text):
     """(key id, Ed25519 public key) of tauri.conf.json's `pubkey`."""
-    lines = _unwrap(text, "the updater's public key").splitlines()
+    lines = _lines(text, "the updater's public key")
     if len(lines) < 2 or not lines[0].startswith("untrusted comment:"):
         raise Refused("the updater's public key is not a minisign public key")
     raw = _blob(lines[1], 42, "the updater's public key")
@@ -158,7 +168,7 @@ def public_key(text):
 def check_signature(data, sig_text, pubkey_text, version):
     """Raises Refused unless `sig_text` (a `.sig` file) signs `data` for `version` with the public key."""
     key_id, key = public_key(pubkey_text)
-    lines = _unwrap(sig_text, "the signature").splitlines()
+    lines = _lines(sig_text, "the signature")
     prefix = "trusted comment: "
     if len(lines) != 4 or not lines[0].startswith("untrusted comment:") or not lines[2].startswith(prefix):
         raise Refused("the signature is not a minisign signature")
@@ -307,7 +317,11 @@ def verify(version):
         download(version, folder, [*names, *(f"{n}.sig" for n in names), SUMS, MANIFEST])
         check_folder(folder, version, pubkey)
         check_attestations(version, folder)
-    print(f"v{version} ({'draft' if state['isDraft'] else 'published'}): the updater files are right")
+    if not state["isDraft"]:
+        latest = json.loads(run("gh", "api", f"repos/{REPOSITORY}/releases/latest"))["tag_name"]
+        if latest != f"v{version}":
+            raise Refused(f"the latest release is {latest}: installed copies read latest.json from there, not from v{version}")
+    print(f"v{version} ({'draft' if state['isDraft'] else 'published as the latest release'}): the updater files are right")
 
 
 # --- Self-test ------------------------------------------------------------------------------------
@@ -397,6 +411,12 @@ def self_test():
           refused("comment is not signed", check_signature, b"hello",
                   _wrap(TAURI_SIG.replace("version:0.0.2", "version:0.0.3")), _wrap(TAURI_KEY), "0.0.3"))
 
+    spare = base64.b64encode(b"x").decode()  # "eA==": "eB==" decodes to the same byte
+    check("base64 with spare bits set is refused", refused("canonical", _base64, spare.replace("A", "B"), "it"))
+    check("a space inside the signature file is refused",
+          refused("base64", check_signature, b"hello", _wrap(TAURI_SIG.replace("RUQuk3", " RUQuk3")), _wrap(TAURI_KEY),
+                  "0.0.2"))
+
     key, other = _TestKey(b"1" * 32), _TestKey(b"2" * 32)
     check("another key's signature is refused",
           refused("another key", check_signature, b"d", other.sig_file(b"d", "1.0.0"), key.pub_file(), "1.0.0"))
@@ -472,6 +492,9 @@ def main():
             verify(args.version)
     except Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"REFUSED: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     return 0
 

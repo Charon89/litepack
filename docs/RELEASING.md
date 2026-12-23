@@ -793,9 +793,12 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
 7. **E8-4's round trip and E8-7's statement** (the memory-safety statement in the notes) are the owner's, before publishing.
 8. **For a final version only,** the owner runs `python -I scripts/updater-sign.py sign <version> --key <path>` (the two
    installers' minisign signatures and `latest.json`, uploaded to the draft), then anyone runs `python -I
-   scripts/updater-sign.py verify <version>`.
+   scripts/updater-sign.py verify <version>`. Run `sign` in PowerShell or Windows Terminal: Git Bash's own window can show
+   the password.
 9. **Publish** the draft by hand, with its notes written (the workflow's text says it is a draft) and, for a final version,
-   as the latest release: installed copies read `latest.json` from the latest release. This workflow never publishes.
+   as the latest release (`gh release edit v<version> --draft=false --latest`): installed copies read `latest.json` from
+   the latest release, and without that mark they never see it. Then run `updater-sign.py verify <version>` again, which
+   also checks that mark. This workflow never publishes.
 
 **A failed tag run.** A version is spent once `sign` has uploaded anything. A run that stopped before that (a `preflight`
 failure, a rejected or late approval, `sign` failing before its first upload, as the `leaf` check does) has spent nothing:
