@@ -549,7 +549,7 @@ owner's Azure portal. (The profile name `litepack-test` is public already, in D-
 | Microsoft Store account | Open | Not created. Needs the publisher name and package identity first. |
 | minisign key pair | Done 2026-12-22 | Made by the owner with `cargo tauri signer generate`; key id `8392CF2A97534AE5`. The public key is in `tauri.conf.json` and pinned in `ci.yml` (0.0.2 on); the secret key, protected by a password, and its backups stay with the owner and never enter git. LitePack's alone, shared with no other product. |
 | Export-control note | Drafted | `docs/notes/export-control.md`; a note, not legal advice, with a list of points for the owner to confirm. |
-| Signed test file and its `signtool verify` output | Open | A file signed with the production profile, the verify output committed (no certificate material). Production signing has not happened yet; `scripts/signing-identity.json` stays unpinned until it does. |
+| Signed test file and its `signtool verify` output | Open | A file signed with the production profile, the verify output committed (no certificate material). Production signing works since `v0.0.2-rc.1` (D-187); the output is in the release run's log, not committed yet. |
 
 ## Signing (E7-3)
 

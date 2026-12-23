@@ -12,13 +12,13 @@ WinRAR and WinZip on real user data, in three ways:
 It also opens ZIP, 7z, RAR, tar, ISO and other formats in a sandboxed worker process, and exports to ZIP and 7z. It
 has a command line, `lpk`, and a Windows GUI with an Explorer context menu.
 
-**Status: in development. There is no release yet.** The results measured so far are on the
+**[Download the latest release](https://github.com/Charon89/litepack/releases/latest).** LitePack is young: keep your
+original files until you have tested an archive (**Test** in the app, or `lpk t`). The results measured so far are on the
 [benchmark page](https://charon89.github.io/litepack/bench/results.html).
 
 ## Getting LitePack
 
-The first release will come in three forms. CI already builds and tests all three on every change; the release
-itself waits for the code-signing certificate.
+Each [release](https://github.com/Charon89/litepack/releases/latest) comes in three forms, for x64 and for ARM64:
 
 - **The installer**, `LitePack_<version>_x64-setup.exe`. It installs for your Windows account only, without
   administrator rights, in `%LOCALAPPDATA%\LitePack`. It adds the Explorer menu and the `.lpk` file type, and puts
@@ -32,12 +32,13 @@ itself waits for the code-signing certificate.
   removes.
 - **The command-line zip**, `litepack-<version>-windows-x64-cli.zip`: `lpk.exe`, `lpk-check.exe` and the workers.
 
-From the first release on, the installed GUI checks for a new version at most once a day and installs one only when
+The installed GUI checks for a new version at most once a day and installs one only when
 you click to install it. You can turn the check off in **Settings**. A portable copy only tells you that a new
 version exists. The [privacy policy](https://charon89.github.io/litepack/privacy.html) says exactly what the check
 sends.
 
-Until releases are signed, Windows SmartScreen warns before it runs them. To build all three yourself, see below.
+Every program and installer is signed by Dmytro Andriushchenko. Windows SmartScreen can still warn about a new release
+until enough people have run it. To build all three yourself, see below.
 
 ## Documentation
 

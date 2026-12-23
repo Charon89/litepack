@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-LitePack has no release yet. Until it does, report against the `main` branch. After the first release, the latest
-release is the supported version.
+The [latest release](https://github.com/Charon89/litepack/releases/latest) is the supported version. A report against the
+`main` branch is welcome too.
 
 ## How to report a vulnerability
 
