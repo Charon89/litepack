@@ -2,13 +2,13 @@
 //! section 6), plain Rust on every OS: the request itself is `tauri-plugin-updater`'s, made from
 //! Rust by the host (`src/updates.rs`, Windows).
 //!
-//! The key and the endpoint live in one place, `tauri.conf.json`'s `plugins.updater`, which
-//! E7-7 fills with the owner's public key and the release URL. Until then the key is
-//! [`PLACEHOLDER_KEY`], and a key that is not a minisign public key fails closed: no request and
-//! no install, never an unverified one. With the check off in the settings, nothing is
-//! requested at all.
+//! The key and the endpoint live in one place, `tauri.conf.json`'s `plugins.updater`: the owner's
+//! public key (E7-1, since 0.0.2) and the release URL. [`PLACEHOLDER_KEY`], which it held before,
+//! and any key that is not a minisign public key fail closed: no request and no install, never an
+//! unverified one. With the check off in the settings, nothing is requested at all.
 
-/// The key `tauri.conf.json` carries until E7-1 supplies the owner's (E7-7 runs on test keys).
+/// The key `tauri.conf.json` carried before the owner's (E7-1); a build with it makes no request,
+/// and a final version's release refuses it (`scripts/e7-preflight.py`).
 pub const PLACEHOLDER_KEY: &str = "E7-7 replaces this with the release signing public key";
 
 /// The one place the repository is named: every release URL below is built from it.
@@ -499,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_configuration_fails_closed_until_e7_7() {
+    fn the_shipped_configuration_checks_with_the_release_key() {
         let conf: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"),
@@ -509,8 +509,10 @@ mod tests {
         .unwrap();
         let (endpoints, key) = config(&conf);
         assert_eq!(endpoints.len(), 1);
-        assert_eq!(key, PLACEHOLDER_KEY);
-        assert_eq!(gate(true, &key), Gate::NoKey);
+        assert_ne!(key, PLACEHOLDER_KEY);
+        assert!(key_is_usable(&key));
+        assert_eq!(gate(true, &key), Gate::Check);
+        assert_eq!(gate(false, &key), Gate::Off);
     }
 
     /// A download folder `name` in `temp`, with its installer (and `extra`, if given).

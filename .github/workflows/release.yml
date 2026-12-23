@@ -58,7 +58,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The versions agree, the release is not releasable yet (unsigned, the updater key a placeholder), and this file
+  # The versions agree, whether the updater key is still the placeholder (a final version refuses it), and this file
   # pins every action by SHA with read-only permissions.
   preflight:
     name: preflight (ubuntu-24.04)
