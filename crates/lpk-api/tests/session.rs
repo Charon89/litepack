@@ -108,8 +108,7 @@ fn a_damaged_index_is_reported_with_and_without_the_password() {
             ..Default::default()
         },
     )
-    .err()
-    .expect("a damaged index does not open");
+    .expect_err("a damaged index does not open");
     assert_eq!(opened.class, Class::Damaged);
     assert!(opened.message.contains("index is damaged"), "{opened}");
 
