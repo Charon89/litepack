@@ -51,6 +51,12 @@ The command-line reference (`src/cli/`) is made the same way, from `docs/cli/`, 
   each `.md` (spec and CLI) and for the first three words of the man page's first `.TH` line; it fails when a source has
   no such heading or `.TH` line to look for.
 
+The front page (`src/introduction.md`) and the download page (`src/download.md`, E9-2) are written by hand, except the
+front page's chart and table: `python -I scripts/front-page-numbers.py` writes them, and the README's charts, from the
+benchmark report it names. With `--check` (in the `docs` workflow) it fails when they, or the README's table, differ
+from that report, and on any other number on the two pages that is not a name or a date it lists. To move to a newer
+report, change `REPORT` there, run it, and correct the README's table and the measurement's date.
+
 The benchmark pages (`src/bench/results.md` and `src/bench/corpus.md`, E9-6) are generated files, not includes. Never
 edit them by hand; regenerate them with `cargo run -p lpk-bench -- book` from the repository root.
 
