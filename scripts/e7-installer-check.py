@@ -39,6 +39,12 @@ def installed(inst, version):
 
     v = read(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitePack", "DisplayVersion")
     expect("Uninstall\\LitePack DisplayVersion", v, v is not None and v[0] == version)
+    pub = read(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitePack", "Publisher")
+    expect("Uninstall\\LitePack Publisher", pub, pub is not None and pub[0] == "Dmytro Andriushchenko")
+    # Tauri's own record of the install folder, which the next version's installer reads (its key names the default
+    # publisher; a changed `publisher` setting would move it and lose a folder the user chose).
+    kept = read(r"Software\litepack\LitePack", "")
+    expect("Tauri's install folder", kept, kept is not None and same(kept[0], inst))
     path = read("Environment", "Path")
     entries = path[0].split(";") if path else []
     hits = [e for e in entries if same(e, os.path.join(inst, "bin"))]

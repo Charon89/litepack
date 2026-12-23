@@ -434,6 +434,10 @@ FunctionEnd
   ${EndIf}
   !insertmacro LPK_BROADCAST_ENVIRONMENT
   !insertmacro LPK_REMOVE_OLD_SHELL_FOLDERS
+  ; Installed apps shows the publisher: the name on the certificate, not `litepack`. Tauri's own setting for it is
+  ; not used: it also names MANUPRODUCTKEY, where the install folder is kept, so an update from 0.0.2 would not find
+  ; a folder the user chose and would install a second copy.
+  WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "Dmytro Andriushchenko"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
