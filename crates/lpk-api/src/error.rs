@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use lpk_core::{CoreError, ForeignError, WorkerError};
-use lpk_format::{FormatError, Refusal};
+use lpk_format::{FormatError, FrameKind, Refusal};
 
 /// Exit code of a usage error.
 pub const EXIT_USAGE: i32 = 1;
@@ -214,7 +214,7 @@ impl Error {
         Error {
             class: format_class(&e),
             kind: format_kind(&e).to_string(),
-            message: e.to_string(),
+            message: format_message(&e),
             path: format_path(&e).or_else(|| archive.map(|p| p.display().to_string())),
             entries: Vec::new(),
             source: Box::new(Source::Format(e)),
@@ -597,6 +597,18 @@ pub fn format_kind(e: &FormatError) -> &'static str {
         FormatError::EntryTableMismatch => "EntryTableMismatch",
         FormatError::SealFailed { .. } => "SealFailed",
         FormatError::Io(_) => "Io",
+    }
+}
+
+/// The message of a format error: its own text, and for the index or the trailer, which
+/// recovery records do not cover, what that means for the archive.
+fn format_message(e: &FormatError) -> String {
+    let index = [FrameKind::Index as u16, FrameKind::Trailer as u16];
+    match e {
+        FormatError::HashMismatch { kind } if index.contains(kind) => {
+            format!("the archive's index is damaged, and recovery records do not cover it ({e})")
+        }
+        _ => e.to_string(),
     }
 }
 

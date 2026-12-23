@@ -924,18 +924,18 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lpk-codecs-bwt"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "libsais",
 ]
 
 [[package]]
 name = "lpk-codecs-vp8"
-version = "0.0.1"
+version = "0.0.3"
 
 [[package]]
 name = "lpk-core"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "fastcdc",
@@ -959,10 +959,11 @@ dependencies = [
 
 [[package]]
 name = "lpk-foreign"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "bzip2-rs",
  "crc32fast",
+ "deflate64",
  "flate2",
  "lpk-proto",
  "lzma-rust2 0.22.0",
@@ -974,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-format"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1010,14 +1011,14 @@ dependencies = [
 
 [[package]]
 name = "lpk-fs-sys"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "lpk-libarchive-sys"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "cc",
  "liblzma-sys",
@@ -1027,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-procstat-sys"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "libc",
  "windows",
@@ -1035,14 +1036,14 @@ dependencies = [
 
 [[package]]
 name = "lpk-proto"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "lpk-sandbox-sys"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "libc",
  "windows",
@@ -1050,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-worker-libarchive"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "lpk-libarchive-sys",
  "lpk-proto",
@@ -1425,8 +1426,6 @@ dependencies = [
 [[package]]
 name = "sevenz-rust2"
 version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a4f883677093690e91fef8ae81fad8bce9e2c3a079b61054f05ce0d3ecf681e"
 dependencies = [
  "aes",
  "brotli",

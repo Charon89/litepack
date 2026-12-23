@@ -139,7 +139,7 @@ fn the_fixtures_are_the_committed_ones() {
         let mut names: Vec<String> = std::fs::read_dir(fixtures())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("7zip"))
+            .filter(|n| n.starts_with("7zip") || n.starts_with("bsdtar"))
             .collect();
         names.sort();
         let lines: String = names
@@ -163,7 +163,7 @@ fn the_fixtures_are_the_committed_ones() {
         assert_eq!(blake3::hash(&bytes).to_hex().as_str(), hash, "{name}");
         n += 1;
     }
-    assert_eq!(n, 17);
+    assert_eq!(n, 23);
 }
 
 #[test]
@@ -205,6 +205,13 @@ fn seven_zip_7z_round_trip() {
         ("7zip-ppmd.7z", None),
         ("7zip-aes-content.7z", Some(PW)),
         ("7zip-aes-header.7z", Some(PW)),
+        // The coders this crate decodes itself (D-189), alone, behind AES (whose padding must not
+        // reach the next coder) and under a filter.
+        ("7zip-bzip2.7z", None),
+        ("7zip-bcj-bzip2-aes.7z", Some(PW)),
+        ("7zip-deflate64.7z", None),
+        ("7zip-deflate64-aes.7z", Some(PW)),
+        ("bsdtar-zstd.7z", None),
     ] {
         let p = fixtures().join(name);
         let got = read_all(&p, "7z", pw).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -214,6 +221,8 @@ fn seven_zip_7z_round_trip() {
         }
         assert_ranges(&got, std::fs::metadata(&p).unwrap().len(), false, name);
     }
+    let got = read_all(&fixtures().join("7zip-bzip2-aes-header.7z"), "7z", Some(PW)).unwrap();
+    assert_eq!(got.data["hello.txt"], (b"hello world\n".to_vec(), true));
 }
 
 #[test]
@@ -262,6 +271,19 @@ fn credentials_map_to_their_codes() {
         code("7zip-aes-content.7z", "7z", Some(b"bad")),
         Some(ErrorCode::WrongPassword)
     );
+    // The same where the garbage a wrong key yields reaches a decoder of ours (D-189).
+    for z in [
+        "7zip-bzip2-aes-header.7z",
+        "7zip-bcj-bzip2-aes.7z",
+        "7zip-deflate64-aes.7z",
+    ] {
+        assert_eq!(code(z, "7z", None), Some(ErrorCode::NeedPassword), "{z}");
+        assert_eq!(
+            code(z, "7z", Some(b"bad")),
+            Some(ErrorCode::WrongPassword),
+            "{z}"
+        );
+    }
     for z in ["7zip-zipcrypto.zip", "7zip-aes256.zip"] {
         assert!(
             open_file(&f.join(z), "zip", None).is_ok(),
@@ -278,13 +300,13 @@ fn credentials_map_to_their_codes() {
 
 #[test]
 fn named_gaps_are_unsupported() {
-    let e = read_all(&fixtures().join("7zip-bzip2-gap.7z"), "7z", None)
+    let e = read_all(&fixtures().join("7zip-swap2.7z"), "7z", None)
         .err()
         .unwrap();
     assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
     // Behind an encrypted header, an unsupported coder is still unsupported with the right
     // password, and a wrong password is still a wrong password.
-    let p = fixtures().join("7zip-bzip2-gap-aes-header.7z");
+    let p = fixtures().join("7zip-swap2-aes-header.7z");
     let e = read_all(&p, "7z", Some(PW)).err().unwrap();
     assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
     let e = read_all(&p, "7z", Some(b"bad")).err().unwrap();
@@ -530,7 +552,8 @@ fn members_in_a_solid_block_read_in_any_order() {
 }
 
 /// Every prefix cut and a spread of byte flips of each fixture: an error or a reading, never a
-/// panic (a panic fails the test).
+/// panic (a panic fails the test). A 7z that reads without an error reads right: its CRCs cover
+/// its headers and every member.
 #[test]
 fn damaged_archives_are_refused_without_a_panic() {
     let cases = [
@@ -539,6 +562,10 @@ fn damaged_archives_are_refused_without_a_panic() {
         ("7zip-aes256.zip", "zip", Some(PW)),
         ("7zip-lzma2-solid.7z", "7z", None),
         ("7zip-aes-header.7z", "7z", Some(PW)),
+        ("7zip-bzip2.7z", "7z", None),
+        ("7zip-bcj-bzip2-aes.7z", "7z", Some(PW)),
+        ("7zip-deflate64.7z", "7z", None),
+        ("bsdtar-zstd.7z", "7z", None),
         ("7zip.tar", "tar", None),
         ("7zip.tar.bz2", "bz2", None),
         ("7zip-hello.txt.gz", "gz", None),
@@ -570,8 +597,10 @@ fn damaged_archives_are_refused_without_a_panic() {
         }
         for v in variants {
             std::fs::write(&p, &v).unwrap();
-            if read_all(&p, format, pw).is_err() {
-                refused += 1;
+            match read_all(&p, format, pw) {
+                Err(_) => refused += 1,
+                Ok(got) if format == "7z" => assert_content(&got, name),
+                Ok(_) => {}
             }
         }
     }

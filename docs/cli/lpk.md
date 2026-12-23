@@ -114,7 +114,7 @@ Create an archive. With one directory as the input, its contents are archived (n
   Possible values: `aes-256-gcm`, `xchacha20-poly1305`
 
 * `--listable` — Leave the entry table in clear, so the encrypted archive lists without the key
-* `--recovery <PERCENT>` — Recovery records as a percentage of the archived data, 0 (none, the default) to 20: Reed-Solomon frames interleaved with the data they protect; `lpk repair` rebuilds damaged shards up to that share of each group
+* `--recovery <PERCENT>` — Recovery records as a percentage of the archived data, 0 (none, the default) to 20: Reed-Solomon frames interleaved with the data they protect; `lpk repair` rebuilds damaged shards up to that share of each group. The index at the archive's end is not covered
 
   Default value: `0`
 * `-v`, `--verbose` — Print the counts and the stage times to stderr

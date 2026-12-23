@@ -8,19 +8,24 @@
 //! block decodes once), and an earlier member restarts the block. Each member's CRC is checked
 //! by the crate (`MemberEnd { checked }`).
 //!
+//! BZip2, zstd and Deflate64 blocks are decoded by this crate's own readers ([`extra_decoder`]),
+//! which the patched `sevenz-rust2` asks for the coders it was built without (D-189). LZS and
+//! Lizard (7-Zip ZS's) stay named gaps.
+//!
 //! Passwords: a 7z whose header is encrypted needs it at `Open` (`NeedPassword`; a wrong one
 //! is `WrongPassword` there); one whose data only is encrypted lists without it, and the host
 //! asks for it before streaming an encrypted member.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
 use lpk_proto::frame::{FLAG_ENCRYPTED, NO_BLOCK};
 use lpk_proto::reader::Sink;
 use lpk_proto::{ErrorCode, ForeignReader, ReaderError, Record, RecordKind};
-use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, Password};
+use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, ExtraDecoder, Password};
 
+use crate::stream::{Bzip2, Zstd};
 use crate::Window;
 
 /// How far into the file a 7z start header is looked for.
@@ -28,6 +33,18 @@ const SCAN: u64 = 4 << 20;
 const SIGNATURE: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
 /// The 7z signature header's length (pack positions count from its end).
 const START_HEADER: u64 = 32;
+
+/// Our decoder for a coder `sevenz-rust2` was built without. A decoder reads one coder's packed
+/// data to its end; what it yields past the block's declared size is never asked for, and each
+/// member's CRC is checked as for any other coder.
+fn extra_decoder(method_id: &[u8]) -> Option<ExtraDecoder> {
+    match method_id {
+        EncoderMethod::ID_BZIP2 => Some(|r| Box::new(Bzip2::new(r))),
+        EncoderMethod::ID_ZSTD => Some(|r| Box::new(Zstd::new(BufReader::new(r)))),
+        EncoderMethod::ID_DEFLATE64 => Some(|r| Box::new(deflate64::Deflate64Decoder::new(r))),
+        _ => None,
+    }
+}
 
 fn sz_error(e: sevenz_rust2::Error, encrypted: bool) -> ReaderError {
     use sevenz_rust2::Error as E;
@@ -144,6 +161,7 @@ fn password_of(p: &[u8]) -> Password {
 impl SevenZReader {
     /// Read the archive's header (with the password when its header is encrypted).
     pub fn open(mut file: File, password: Option<&[u8]>) -> Result<Self, ReaderError> {
+        sevenz_rust2::set_extra_decoders(extra_decoder);
         let base = find_start(&mut file)?
             .ok_or_else(|| ReaderError::corrupt("7z: no start header in the first 4 MiB"))?;
         let mut view = Window::new(file.try_clone()?, base)?;
@@ -317,15 +335,26 @@ impl SevenZReader {
                 };
                 let mut k = 0usize;
                 let dec = BlockDecoder::new(1, b, &archive, &password, &mut src);
-                let r = dec.for_each_entries(&mut |_entry, reader: &mut dyn Read| {
+                let r = dec.for_each_entries(&mut |entry, reader: &mut dyn Read| {
                     let idx = first + k;
                     k += 1;
+                    let mut left = if entry.has_stream() { entry.size() } else { 0 };
                     let mut buf = vec![0u8; crate::CHUNK];
                     loop {
                         let n = reader.read(&mut buf)?;
                         if n == 0 {
+                            // The crate compares a member's CRC at its last byte, so one that
+                            // stops short (damage, or a wrong key's garbage) passes there.
+                            if left > 0 {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::UnexpectedEof,
+                                    "the data ends before the member does",
+                                )
+                                .into());
+                            }
                             break;
                         }
+                        left = left.saturating_sub(n as u64);
                         if tx.send(Msg::Data(idx, buf[..n].to_vec())).is_err() {
                             return Ok(false);
                         }

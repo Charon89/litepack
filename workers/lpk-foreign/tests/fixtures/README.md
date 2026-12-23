@@ -1,6 +1,7 @@
 # E4-3 reader fixtures
 
-Committed archives written by 7-Zip 26.03 (`C:\Program Files\7-Zip\7z.exe`, Windows 11) on 2026-10-25,
+Committed archives written by 7-Zip 26.03 (`C:\Program Files\7-Zip\7z.exe`, Windows 11) on 2026-10-25, the
+Deflate64, BCJ, Swap2 and `bsdtar` 7z files (the last by Windows' own `tar.exe`, bsdtar 3.8.9) on 2026-12-23,
 from four files: `hello.txt` (`hello world\n`), `dir/data.bin` (65,536 bytes of a linear congruential
 generator, seed 12345, `x = (x * 1103515245 + 12345) & 0x7fffffff`, byte `x >> 16`), `dir/empty.txt` (empty)
 and `dir/text.txt` (`line <i> of the LitePack fixture text\n` for i = 0..4999). The tests rebuild the same
@@ -21,8 +22,14 @@ a fixture is deliberately added).
 | `7zip-ppmd.7z` | `7z a -t7z -m0=PPMd` |
 | `7zip-aes-content.7z` | `7z a -t7z -pLitePack` |
 | `7zip-aes-header.7z` | `7z a -t7z -pLitePack -mhe=on` |
-| `7zip-bzip2-gap.7z` | `7z a -t7z -m0=BZip2` (a named gap: refused as unsupported) |
-| `7zip-bzip2-gap-aes-header.7z` | `7z a -t7z -m0=BZip2 -pLitePack -mhe=on hello.txt` (unsupported coder behind an encrypted header) |
+| `7zip-bzip2.7z` | `7z a -t7z -m0=BZip2` (decoded by `bzip2-rs`, D-189) |
+| `7zip-bzip2-aes-header.7z` | `7z a -t7z -m0=BZip2 -pLitePack -mhe=on hello.txt` |
+| `7zip-bcj-bzip2-aes.7z` | `7z a -t7z -m0=BCJ -m1=BZip2 -ms=on -pLitePack` |
+| `7zip-deflate64.7z` | `7z a -t7z -m0=Deflate64` |
+| `7zip-deflate64-aes.7z` | `7z a -t7z -m0=Deflate64 -pLitePack` |
+| `bsdtar-zstd.7z` | `tar --format 7zip --options 7zip:compression=zstd -cf` (7-Zip itself neither writes nor reads zstd in 7z) |
+| `7zip-swap2.7z` | `7z a -t7z -m0=Swap2 -m1=LZMA2 hello.txt` (an unsupported coder) |
+| `7zip-swap2-aes-header.7z` | `7z a -t7z -m0=Swap2 -m1=LZMA2 -pLitePack -mhe=on hello.txt` (the same behind an encrypted header) |
 | `7zip.tar` | `7z a -ttar` |
 | `7zip.tar.bz2` | `7z a -tbzip2` of `7zip.tar` |
 | `7zip-hello.txt.gz` | `7z a -tgzip hello.txt` |

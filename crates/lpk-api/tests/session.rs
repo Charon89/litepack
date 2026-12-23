@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use lpk_api::{
-    CancelToken, Class, CreateSettings, Destination, ExtractOptions, Monitor, Selection, Session,
-    Sources,
+    CancelToken, Class, CreateSettings, Credentials, Destination, ExtractOptions, Monitor,
+    OpenOptions, Seal, Selection, Session, Sources, Suite,
 };
 
 fn archive(dir: &std::path::Path, recovery: u8) -> std::path::PathBuf {
@@ -68,6 +68,61 @@ fn test_check_repair_and_their_cancellation() {
     let before = std::fs::read(&copy).unwrap();
     assert!(s.repair(&copy, &Monitor::default()).is_err());
     assert_eq!(std::fs::read(&copy).unwrap(), before);
+}
+
+/// Recovery records do not cover the index (spec section 13). With the password the open says
+/// that it is damaged; `check` and `repair` without the password must say so too, never "no
+/// damage" for an archive that cannot be opened.
+#[test]
+fn a_damaged_index_is_reported_with_and_without_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("sealed-src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a.txt"), vec![b'a'; 100_000]).unwrap();
+    let a = dir.path().join("sealed.lpk");
+    let credentials = Credentials::password("pw");
+    let s = CreateSettings {
+        recovery: 10,
+        seal: Some(Seal {
+            suite: Suite::AesGcm,
+            listable: false,
+            credentials: credentials.clone(),
+        }),
+        ..CreateSettings::default()
+    };
+    lpk_api::create(&Sources::contents_of(&src), &a, &s, &Monitor::default()).unwrap();
+    let s = Session::open(&a, &Default::default()).unwrap();
+    assert!(s.check(&Monitor::default()).is_ok(), "intact, no password");
+    drop(s);
+
+    // The trailer is the last 133 bytes (spec section 6); the index frame ends where it starts,
+    // with its 32-byte hash.
+    let mut bytes = std::fs::read(&a).unwrap();
+    let at = bytes.len() - 133 - 40;
+    bytes[at] ^= 1;
+    std::fs::write(&a, &bytes).unwrap();
+    let opened = Session::open(
+        &a,
+        &OpenOptions {
+            credentials: Some(&credentials),
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("a damaged index does not open");
+    assert_eq!(opened.class, Class::Damaged);
+    assert!(opened.message.contains("index is damaged"), "{opened}");
+
+    let s = Session::open(&a, &Default::default()).unwrap();
+    let e = s.check(&Monitor::default()).unwrap_err();
+    assert_eq!((e.class, &e.message), (Class::Damaged, &opened.message));
+    let copy = dir.path().join("sealed-copy.lpk");
+    let e = s.repair(&copy, &Monitor::default()).unwrap_err();
+    assert_eq!((e.class, &e.message), (Class::Damaged, &opened.message));
+    assert!(
+        !copy.exists(),
+        "no copy of an archive that cannot be opened"
+    );
 }
 
 #[test]

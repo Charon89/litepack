@@ -114,6 +114,12 @@ Apache-2.0; the changes are stated in its LITEPACK-CHANGES.md); it is listed bel
 
 ----------------
 
+vendor/sevenz-rust2-0.23.0 is a modified copy of sevenz-rust2 0.23.0 (Apache-2.0; the changes are stated in its
+LITEPACK-CHANGES.md), linked into lpk-worker, the sandboxed worker shipped beside lpk; it is listed below as
+sevenz-rust2.
+
+----------------
+
 vendor/libarchive-3.8.11 holds the part of libarchive 3.8.11 that lpk-worker-libarchive (shipped beside lpk,
 E4-4) compiles: its read side only, byte-identical to the release. libarchive's COPYING follows verbatim.
 
@@ -10754,10 +10760,9 @@ Used by:
 Apache License 2.0 (Apache-2.0)
 
 Used by:
+- sevenz-rust2 0.23.0 <https://github.com/hasenbanck/sevenz-rust>
 - lzma-rust2 0.21.0 <https://github.com/hasenbanck/lzma-rust2/>
 - lzma-rust2 0.22.0 <https://github.com/hasenbanck/lzma-rust2/>
-- sevenz-rust2 0.23.0 <https://github.com/hasenbanck/sevenz-rust>
-- sevenz-rust2 0.23.0 <https://github.com/hasenbanck/sevenz-rust>
 
                                  Apache License
                            Version 2.0, January 2004

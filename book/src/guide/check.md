@@ -12,6 +12,14 @@ The dialog says "Checking the recovery records of NAME…" and shows progress wi
 - "Damage found. A repair writes a corrected copy; the archive itself is not touched." with the counts: "Recovery
   frames: N. Unusable frames: N. Damaged shards: N."
 
+- "The archive is damaged." with a detail: the archive's index is damaged, and a repair cannot help (below).
+
+## What a repair cannot fix
+
+The recovery records cover the files and their names. They do not cover the archive's index, a small part at the very
+end of the file. An archive whose end is damaged or missing (a download that stopped early, for example) does not
+open, and no repair can rebuild it. Keep a second copy of anything you cannot lose.
+
 ## Repair
 
 **Repair to a copy…** opens the repair dialog. The copy is named after the archive with (repaired) added, and never

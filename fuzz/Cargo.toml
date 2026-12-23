@@ -38,6 +38,8 @@ unsafe_code = "forbid"
 # The root workspace's patch does not reach a detached crate: the same patched copy (D-66).
 [patch.crates-io]
 preflate-rs = { path = "../vendor/preflate-rs-0.7.6" }
+# As in workers/Cargo.toml (D-189): lpk-foreign calls the hook this copy adds.
+sevenz-rust2 = { path = "../vendor/sevenz-rust2-0.23.0" }
 
 [profile.release]
 debug = 1
