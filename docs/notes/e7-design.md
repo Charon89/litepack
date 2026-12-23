@@ -118,8 +118,8 @@ updater never offers one.
 
 **One name, many places.** The publisher's legal name is the certificate subject (an individual's validated name or an
 organisation's; no custom CN or O [AS-FAQ]), the sparse package's `Publisher` (equal to the subject [GI]),
-`bundle.publisher` in Add/Remove Programs (derived from the identifier when unset, and it may not equal the product name
-[T-STORE]), winget's `Publisher` (matching ARP [WG-MAN]) and the name SmartScreen shows for a signed file [SSR]. The
+the `Publisher` value in Add/Remove Programs (since 0.0.3 the installer writes it itself and `bundle.publisher` stays
+unset, D-188; Tauri derives it from the identifier when unset, and it may not equal the product name [T-STORE]), winget's `Publisher` (matching ARP [WG-MAN]) and the name SmartScreen shows for a signed file [SSR]. The
 Store shows the Partner Center account's name: the individual's own, or a registered business's [ACCT]. The product
 name sets the install folder, the settings folder (E5 §5), ARP and Start menu, the Store reservation and winget's
 `PackageName`; the identifier (`org.litepack.gui`, `crates/lpk-gui/tauri.conf.json:5`) names the local state folder (§3)
