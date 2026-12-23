@@ -424,6 +424,8 @@ struct SevenZSink {
     methods: Vec<sevenz_rust2::EncoderConfiguration>,
     /// A password that is not UTF-8: refused at the first entry (7z takes a string).
     bad_password: bool,
+    /// The empty files, written after every other entry (see [`SevenZSink::push_empty`]).
+    empty: Vec<Entry>,
 }
 
 impl SevenZSink {
@@ -454,6 +456,7 @@ impl SevenZSink {
             path: path.to_path_buf(),
             methods,
             bad_password,
+            empty: Vec::new(),
         }
     }
 
@@ -505,6 +508,17 @@ impl SevenZSink {
             .map(|_| ())
             .map_err(|err| export_error(&path, &e.path, err))
     }
+
+    /// Keep an entry without content that is not a directory for the end of the archive. The
+    /// format's `EmptyFile` property is a bit for each entry without a stream, directories
+    /// included; `sevenz-rust2` 0.23 writes it only up to the last empty file, so when eight or
+    /// more directories followed one it could be a byte or more short, and 7-Zip refused the
+    /// whole archive ("Headers Error"). With the empty files last, no bit follows theirs.
+    fn push_empty(&mut self, e: &Entry) -> Result<(), CoreError> {
+        self.writer()?;
+        self.empty.push(e.clone());
+        Ok(())
+    }
 }
 
 /// The entry's modification time as a system time (`None` when unknown or out of range).
@@ -528,7 +542,7 @@ impl Sink for SevenZSink {
     fn symlink(&mut self, e: &Entry) -> Result<(), CoreError> {
         let target = e.symlink_target.clone().unwrap_or_default();
         if target.is_empty() {
-            return self.push(e, None);
+            return self.push_empty(e);
         }
         let mut c = Cursor::new(target);
         self.push(e, Some(&mut c))
@@ -539,7 +553,7 @@ impl Sink for SevenZSink {
         // byte stream through the copy method is a pack stream of no bytes, which 7-Zip
         // refuses to open ("Headers Error"); the engine's reader for it yields nothing.
         if e.size == 0 {
-            return self.push(e, None);
+            return self.push_empty(e);
         }
         self.push(e, Some(content))
     }
@@ -548,6 +562,9 @@ impl Sink for SevenZSink {
 impl Writer for SevenZSink {
     fn finish(mut self: Box<Self>) -> Result<(), CoreError> {
         self.writer()?;
+        for e in std::mem::take(&mut self.empty) {
+            self.push(&e, None)?;
+        }
         let w = match std::mem::replace(&mut self.w, Output::Closed) {
             Output::Open(w) => w,
             _ => return Err(export_error(&self.path, "", "the writer is closed")),
