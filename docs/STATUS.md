@@ -3,9 +3,10 @@
 Hand-off between sessions and machines (D-13). Read this first; update it whenever work stops mid-task;
 delete an entry when its branch is merged. `docs/PLAN.md` stays the source of truth for what is done.
 
-Last updated: 2026-12-23, about 05:35 UTC (00:35 local). **LitePack 0.0.2 is public** (<https://github.com/Charon89/litepack/releases/tag/v0.0.2>, D-187), the first release.
-- **In flight:** nothing. A private draft of `v0.0.2-rc.1` remains on GitHub (harmless; the owner may delete it).
+Last updated: 2026-12-23, about 05:50 UTC. **LitePack 0.0.2 is public** (<https://github.com/Charon89/litepack/releases/tag/v0.0.2>, D-187), the first release.
+- **In flight:** `task/fix-0.0.3` (`ac660c7`, pushed, no PR yet, so CI has not run on it): 0.0.2's New archive dialog shows the names of the three tiers' strings (`create.tier.fast` and so on) instead of their texts; fixed, with a guard in the accessibility test, proven on Megatron. It waits for the owner's word on 0.0.3, so that the version's other fixes can share one CI run. A private draft of `v0.0.2-rc.1` remains on GitHub (harmless; the owner may delete it).
 - **Next version (0.0.3), found while releasing:** creating the `LitePack.Worker` sandbox profile can fail with 0x8000FFFF when many first starts race (seen once with 16 at once; retry it); set the bundle's `publisher`; report the `EmptyFile` bug to `sevenz-rust2` (0.23 here, 0.30 is current) and consider the update; export tests over trees with many directories.
+- **The README** is a front page now (`bf4223d`): real screenshots and a size chart in `docs/images/`; `make-size-chart.py` there draws the chart from the committed report (`--check` compares).
 - **For the owner:** hand checks on clean Windows 10 and 11 (E7-10, E5-10, E6-7), the export note's seven points, the final icon, winget and the Store (E7-9). Agent work next: E9-2 (the download page), winget's manifest.
 - The updater key's secret half and password are the owner's alone (D-187); the next final release needs `scripts/updater-sign.py sign`.
 
