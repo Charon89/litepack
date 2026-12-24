@@ -477,7 +477,8 @@ credential, no OIDC token and no cache. Every action is pinned by its 40-hex com
   its AppUserModelID is allowed beside the one keyed by its path (R415, CI run 50648249637). The account broker's
   own settings hive changed once while the portable GUI started, 16 ms after a file of its token cache (R416, run
   51268760929, `v0.0.3`). Microsoft Defender once registered itself with Windows' notification platform during the
-  portable job (R417, CI run 51498537172): its own key, and the platform's database log. Windows' device census,
+  portable job (R417, CI run 51498537172): its own key, and the platform's database log. It did so again in CI run
+  51508541650, with two last-run times of Windows' notification telemetry (R418). Windows' device census,
   which records its scheduled run under `CurrentVersion\Census`, is allowed on both runners (R407). The signing checks and the upgrade from a previous public release are part 2's.
 
 **The assets.** For version `<v>`: `LitePack_<v>_x64-setup.exe` and `LitePack_<v>_arm64-setup.exe` (the bundler's

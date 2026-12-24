@@ -240,7 +240,16 @@ DEFENDER_PUSH = PUSH_BACKUP + r"\Windows.Defender.MpUxDlp"
 NOTIFICATIONS_WAL = r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db-wal"
 DEFENDER = ("Microsoft Defender registering itself with Windows' notification platform; LitePack sends no notification "
             "(R417, CI run 51498537172)")
+# R418 (ci.yml run 51508541650's portable job, windows-2025): two times of the notification platform's own telemetry,
+# both 04:32:24 UTC, a second after the portable GUI's step had ended. The exact names only.
+NOTIFICATIONS = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications"
+NOTIFICATION_TIMES = ((NOTIFICATIONS + r"\Settings", "QuietHoursTelemetryLastRun"),
+                      (NOTIFICATIONS + r"\SmartOptOut", "LastWeeklyTelemetryTimestamp"))
 ALLOW = [
+    # R418.
+    *[{"kind": "value", "path": k, "name": n, "signs": "+~",
+       "reason": "the last-run time of Windows' own notification telemetry; LitePack sends no notification "
+                 "(R418, CI run 51508541650)"} for k, n in NOTIFICATION_TIMES],
     # R417.
     {"kind": "key", "path": DEFENDER_PUSH, "reason": DEFENDER},
     # R416.
@@ -2092,6 +2101,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(bad({shm: f()}, {shm: f(size=2)}, DEFENDER_PUSH), 1)
         # A key of LitePack's own beside Defender's is residue: the key and its value.
         self.assertEqual(bad({wal: f()}, {wal: f(size=2)}, DEFENDER_PUSH, PUSH_BACKUP + r"\org.litepack.gui"), 2)
+
+    def test_r418_the_notification_telemetrys_two_times_and_their_siblings_not(self):
+        (settings, quiet), (opt_out, weekly) = NOTIFICATION_TIMES
+        for key, name in NOTIFICATION_TIMES:
+            for sign in "+~":
+                self.assertIn("R418", allowed("value", key, name, sign, snap()) or "", (sign, name))
+            self.assertIsNone(allowed("value", key, name, "-", snap()), name)
+            self.assertIsNone(allowed("key", key, None, "+", snap()), key)
+        misses = [(settings, weekly), (opt_out, quiet), (settings, quiet + "X"), (NOTIFICATIONS, quiet),
+                  (settings + r"\org.litepack.gui", quiet), (settings + r"\org.litepack.gui", "Enabled")]
+        for key, name in misses:
+            self.assertIsNone(allowed("value", key, name, "+", snap()), (key, name))
 
     def test_r416_the_account_brokers_settings_hive_changed_and_its_siblings_not(self):
         self.assertIn("R416", allowed("file", BROKER_SETTINGS, None, "~", snap()) or "")
