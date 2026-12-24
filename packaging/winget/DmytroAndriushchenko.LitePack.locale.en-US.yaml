@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: DmytroAndriushchenko.LitePack
-PackageVersion: 0.0.3
+PackageVersion: 0.0.4
 PackageLocale: en-US
 Publisher: Dmytro Andriushchenko
 PublisherUrl: https://github.com/Charon89
@@ -10,9 +10,9 @@ PrivacyUrl: https://charon89.github.io/litepack/privacy.html
 PackageName: LitePack
 PackageUrl: https://charon89.github.io/litepack/
 License: Apache-2.0 OR MIT
-LicenseUrl: https://github.com/Charon89/litepack/blob/v0.0.3/LICENSE-APACHE
+LicenseUrl: https://github.com/Charon89/litepack/blob/v0.0.4/LICENSE-APACHE
 Copyright: Copyright (c) 2026 LitePack contributors
-CopyrightUrl: https://github.com/Charon89/litepack/blob/v0.0.3/LICENSE-MIT
+CopyrightUrl: https://github.com/Charon89/litepack/blob/v0.0.4/LICENSE-MIT
 ShortDescription: An archiver that also shrinks photos, PDFs and Office files, and gives them back bit for bit.
 Description: |-
   LitePack repacks files that are already compressed inside, such as JPEG, PDF, Office and PNG files, and rebuilds
@@ -34,7 +34,7 @@ Tags:
 - rar
 - unzip
 - zip
-ReleaseNotesUrl: https://github.com/Charon89/litepack/releases/tag/v0.0.3
+ReleaseNotesUrl: https://github.com/Charon89/litepack/releases/tag/v0.0.4
 Documentations:
 - DocumentLabel: Guide
   DocumentUrl: https://charon89.github.io/litepack/guide/index.html

@@ -1,20 +1,20 @@
 {
-  "version": "0.0.3",
+  "version": "0.0.4",
   "date": "2026-12-24",
   "size": {
-    "LitePack_0.0.3_x64-setup.exe": 11737776,
-    "LitePack_0.0.3_arm64-setup.exe": 10849208,
-    "litepack-0.0.3-windows-x64-portable.zip": 11382380,
-    "litepack-0.0.3-windows-arm64-portable.zip": 10465832,
-    "litepack-0.0.3-windows-x64-cli.zip": 4985415,
-    "litepack-0.0.3-windows-arm64-cli.zip": 4600528
+    "LitePack_0.0.4_x64-setup.exe": 11766320,
+    "LitePack_0.0.4_arm64-setup.exe": 10872056,
+    "litepack-0.0.4-windows-x64-portable.zip": 11406984,
+    "litepack-0.0.4-windows-arm64-portable.zip": 10488548,
+    "litepack-0.0.4-windows-x64-cli.zip": 5009415,
+    "litepack-0.0.4-windows-arm64-cli.zip": 4623873
   },
   "sha256": {
-    "LitePack_0.0.3_x64-setup.exe": "3a845a1cd700b51dd43f34febcd74cb0f9e169a620c5e1c17b5bacae31a8c77a",
-    "LitePack_0.0.3_arm64-setup.exe": "1b89036e5e5dbcf477e969d4f0af408e5e58fb74b6603fd572474637f3bda73e",
-    "litepack-0.0.3-windows-x64-portable.zip": "f75a21bf2d142ecfef73d86e1ef5446ff97e3ef298a837c8a3872d08a3e653cb",
-    "litepack-0.0.3-windows-arm64-portable.zip": "b8b02271e35bbe9c6509ed827bb496382a96d2417b0484a94bbace79a941b5bc",
-    "litepack-0.0.3-windows-x64-cli.zip": "228a260f3d84a48bf5220578d719e5ccfc5091d0d4fc75a769a824d042ee5499",
-    "litepack-0.0.3-windows-arm64-cli.zip": "948153fa3d365a69ec6078ff493097374750af2825eb1dce34caeb3509a6ffb8"
+    "LitePack_0.0.4_x64-setup.exe": "c193edec618762946b9fd6b45360819100d115d10fabbad327d00528813d22bf",
+    "LitePack_0.0.4_arm64-setup.exe": "4f632b28d2cf1ec78a2112351e0bfe78b1371fc6de2a7cf9990c2177224c7790",
+    "litepack-0.0.4-windows-x64-portable.zip": "630f229e1aa4336237970334e728e420efffbb9799af85660f3c502a457c495f",
+    "litepack-0.0.4-windows-arm64-portable.zip": "333ea65ba11c830c40642556a34810afcfa144e67121bf3e6a6d3b70ec4674c9",
+    "litepack-0.0.4-windows-x64-cli.zip": "452bfbfed86eee1f62522e58b1ea5ef26144639ef33c11282e9542602455c242",
+    "litepack-0.0.4-windows-arm64-cli.zip": "0b19bdae1e21e64f47d7abc1d35539ef60c5911fe6d52bf3944907b9d4c93d60"
   }
 }
