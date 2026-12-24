@@ -1,4 +1,4 @@
-"""E7-6: the portable zip and the CLI zip (docs/notes/e7-design.md section 5, docs/RELEASING.md).
+r"""E7-6: the portable zip and the CLI zip (docs/notes/e7-design.md section 5, docs/RELEASING.md).
 
     python -I scripts/make-zips.py --bin <folder of the built .exe files> --arch x64|arm64 \
         --version <version> --timestamp <seconds since 1970, e.g. git log -1 --format=%ct> --out <folder>
