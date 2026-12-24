@@ -228,7 +228,35 @@ MOZILLA_EXCEPT = r"\\NativeMessagingHosts(\\|$)|litepack|ycx-|yvgrcnpx"
 # keyed by its AppUserModelID, org.litepack.gui (ROT13 below), beside the one keyed by the program's path that the
 # allow-list already has ({run13}); Explorer keeps these after a program is uninstalled.
 USERASSIST_LITEPACK_AUMID = "bet.yvgrcnpx.thv"
+# R416 (release.yml run 51268760929's verify-x64, job 159114660076, windows-2025, v0.0.3): the account broker's own
+# settings hive, written 16 ms after a file of its token cache (R313) while the portable GUI started.
+BROKER_SETTINGS = r"%LOCALAPPDATA%\Packages\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy\Settings\settings.dat"
+# R417 (ci.yml run 51498537172's portable job, job 159151225550, windows-2025): Microsoft Defender registered itself
+# with Windows' notification platform two seconds after the portable GUI's step began. LitePack sends no notification;
+# one it sent would leave a key of its own beside Defender's, which stays residue. The platform's database log is
+# allowed (`diff`) only when Defender's key was added in the same diff.
+PUSH_BACKUP = r"HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications\Backup"
+DEFENDER_PUSH = PUSH_BACKUP + r"\Windows.Defender.MpUxDlp"
+NOTIFICATIONS_WAL = r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db-wal"
+DEFENDER = ("Microsoft Defender registering itself with Windows' notification platform; LitePack sends no notification "
+            "(R417, CI run 51498537172)")
+# R418 (ci.yml run 51508541650's portable job, windows-2025): two times of the notification platform's own telemetry,
+# both 04:32:24 UTC, a second after the portable GUI's step had ended. The exact names only.
+NOTIFICATIONS = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications"
+NOTIFICATION_TIMES = ((NOTIFICATIONS + r"\Settings", "QuietHoursTelemetryLastRun"),
+                      (NOTIFICATIONS + r"\SmartOptOut", "LastWeeklyTelemetryTimestamp"))
 ALLOW = [
+    # R418.
+    *[{"kind": "value", "path": k, "name": n, "signs": "+~",
+       "reason": "the last-run time of Windows' own notification telemetry; LitePack sends no notification "
+                 "(R418, CI run 51508541650)"} for k, n in NOTIFICATION_TIMES],
+    # R417.
+    {"kind": "key-only", "path": DEFENDER_PUSH, "signs": "+", "reason": DEFENDER},
+    *[{"kind": "value", "path": DEFENDER_PUSH, "name": n, "signs": "+", "reason": DEFENDER}
+      for n in ("appType", "Setting", "wnsId")],
+    # R416.
+    {"kind": "file-changed", "path": BROKER_SETTINGS,
+     "reason": WAM + ": the broker package's own settings hive (R416, release.yml run 51268760929)"},
     # R415.
     {"kind": "value", "path": USERASSIST_COUNT, "name": USERASSIST_LITEPACK_AUMID, "signs": "+~",
      "reason": "Explorer's usage record (UserAssist) of the GUI keyed by its AppUserModelID, org.litepack.gui "
@@ -1105,6 +1133,7 @@ def diff(before, after, allow_profile, run=None, allow_settings=False, allow_uni
     valued = {norm(c[1]) for c in changes if c[4] == "value"}
     unreadable = {norm(p) for s in (before, after) for p, r in s["files"].items()
                   if r.get("kind") == "unreadable"}
+    defender = any(c[0] == "+" and c[4] == "key" and norm(c[1]) == norm(DEFENDER_PUSH) for c in changes)
     reasons, unreads = [], set()
     for i, (sign, path, name, rec, kind) in enumerate(changes):
         unread = kind == "file" and norm(path) in unreadable
@@ -1117,6 +1146,9 @@ def diff(before, after, allow_profile, run=None, allow_settings=False, allow_uni
         if not reason and allow_uninstaller and not unread and kind == "file" and sign == "+" and \
                 uninstaller_copy(path, after):
             reason = UNINSTALLER_REASON
+        if not reason and defender and not unread and kind == "file" and sign == "~" and \
+                norm(path) == norm(NOTIFICATIONS_WAL):
+            reason = DEFENDER + ": the platform's own database log"
         reasons.append(reason)
     # R380 sees every entry at once: its sets of names depend on each other.
     package_reasons = packages(changes, reasons, unreads, sids)
@@ -2046,6 +2078,61 @@ class Tests(unittest.TestCase):
         for kind, path in (("key", SECURITY_MAINTENANCE + "X"), ("value", CURRENT_VERSION + r"\Security"),
                            ("key", CURRENT_VERSION + r"\Action Center")):
             self.assertIsNone(allowed(kind, path, "x", "+", snap()), path)
+
+    def test_r417_defenders_notification_records_and_their_siblings_not(self):
+        self.assertIn("R417", allowed("key", DEFENDER_PUSH, None, "+", snap()) or "")
+        for name in ("appType", "Setting", "wnsId"):
+            self.assertIn("R417", allowed("value", DEFENDER_PUSH, name, "+", snap()) or "", name)
+        for path in (PUSH_BACKUP, PUSH_BACKUP + r"\org.litepack.gui", DEFENDER_PUSH + "X",
+                     PUSH_BACKUP + r"\Windows.Defender", DEFENDER_PUSH + r"\org.litepack.gui"):
+            self.assertIsNone(allowed("key", path, None, "+", snap()), path)
+        # Only added, and only the three values the runner showed.
+        self.assertIsNone(allowed("key", DEFENDER_PUSH, None, "-", snap()))
+        for name, sign in (("appType", "-"), ("appType", "~"), ("litepack", "+")):
+            self.assertIsNone(allowed("value", DEFENDER_PUSH, name, sign, snap()), (name, sign))
+
+        # The database log: only with Defender's key added in the same diff, only changed, and only that file.
+        def bad(files_before, files_after, *keys, before_keys=()):
+            reg = self.base["registry"]
+            one = snap(dict(self.base["files"], **files_before), dict(reg, **{k: {"appType": '"x"'} for k in before_keys}))
+            two = snap(dict(self.base["files"], **files_after),
+                       dict(reg, **{k: {"appType": '"x"'} for k in (*before_keys, *keys)}))
+            return diff(one, two, False)[1]
+        wal, shm = NOTIFICATIONS_WAL, NOTIFICATIONS_WAL[:-4] + "-shm"
+        self.assertEqual(bad({wal: f()}, {wal: f(size=2)}, DEFENDER_PUSH), 0)
+        self.assertEqual(bad({wal: f()}, {wal: f(size=2)}), 1)
+        self.assertEqual(bad({wal: f()}, {wal: f(size=2)}, before_keys=(DEFENDER_PUSH,)), 1)
+        # Defender's key removed is no reason for a changed log: the key, its value and the log are residue.
+        reg = self.base["registry"]
+        self.assertEqual(diff(snap(dict(self.base["files"], **{wal: f()}), dict(reg, **{DEFENDER_PUSH: {"appType": '"x"'}})),
+                              snap(dict(self.base["files"], **{wal: f(size=2)}), reg), False)[1], 3)
+        self.assertEqual(bad({}, {wal: f()}, DEFENDER_PUSH), 1)
+        self.assertEqual(bad({wal: f()}, {}, DEFENDER_PUSH), 1)
+        self.assertEqual(bad({shm: f()}, {shm: f(size=2)}, DEFENDER_PUSH), 1)
+        # A key of LitePack's own beside Defender's is residue: the key and its value.
+        self.assertEqual(bad({wal: f()}, {wal: f(size=2)}, DEFENDER_PUSH, PUSH_BACKUP + r"\org.litepack.gui"), 2)
+
+    def test_r418_the_notification_telemetrys_two_times_and_their_siblings_not(self):
+        (settings, quiet), (opt_out, weekly) = NOTIFICATION_TIMES
+        for key, name in NOTIFICATION_TIMES:
+            for sign in "+~":
+                self.assertIn("R418", allowed("value", key, name, sign, snap()) or "", (sign, name))
+            self.assertIsNone(allowed("value", key, name, "-", snap()), name)
+            self.assertIsNone(allowed("key", key, None, "+", snap()), key)
+        misses = [(settings, weekly), (opt_out, quiet), (settings, quiet + "X"), (NOTIFICATIONS, quiet),
+                  (settings + r"\org.litepack.gui", quiet), (settings + r"\org.litepack.gui", "Enabled")]
+        for key, name in misses:
+            self.assertIsNone(allowed("value", key, name, "+", snap()), (key, name))
+
+    def test_r416_the_account_brokers_settings_hive_changed_and_its_siblings_not(self):
+        self.assertIn("R416", allowed("file", BROKER_SETTINGS, None, "~", snap()) or "")
+        settings = BROKER_SETTINGS.rsplit("\\", 1)[0]
+        misses = [("+", BROKER_SETTINGS), ("-", BROKER_SETTINGS), ("~", settings + r"\settings.dat.LOG1"),
+                  ("~", settings + r"\roaming.lock"), ("~", settings + r"\Sub\settings.dat"),
+                  ("~", settings.rsplit("\\", 1)[0] + r"\LocalState\settings.dat"),
+                  ("~", BROKER_SETTINGS.replace("BrokerPlugin", "BrokerPluginX"))]
+        for sign, path in misses:
+            self.assertIsNone(allowed("file", path, None, sign, snap()), (sign, path))
 
     def test_r413_the_start_menu_hosts_settings_log_changed_and_its_siblings_not(self):
         for leaf in ("settings.dat.LOG2", "settings.dat.LOG1", "Settings.dat.log2"):
