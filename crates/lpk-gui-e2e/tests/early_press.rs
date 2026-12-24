@@ -19,7 +19,6 @@ const DRIVER_PORT: u16 = 4454;
 const ENTER: &str = "\u{E007}";
 const CONTROL: &str = "\u{E009}";
 
-const GEAR: &str = "#settings-open";
 const SETTINGS: &str = "#settings[open]";
 const NEW_ARCHIVE: &str = "dialog.create[open]";
 
@@ -57,21 +56,39 @@ async fn there(c: &Client, css: &str) -> bool {
     c.find(Locator::Css(css)).await.is_ok()
 }
 
-async fn run(c: &Client, go: &Path) -> Result<(), String> {
-    let gear = c
-        .find(Locator::Css(GEAR))
-        .await
-        .map_err(|e| format!("no gear: {e}"))?;
-    // The gear's tooltip comes with the listeners (`applyStrings`): without it, the page still waits.
-    if there(c, "#settings-open[title]").await {
-        return Err("the page was ready before the first press: `startup` was not held".into());
+/// Presses `keys` on the gear until the page holds the button `held`. A press before the webview has drawn its first
+/// frame never reaches the page (Chromium drops it), so one press is not enough on any machine.
+async fn press_until_held(c: &Client, keys: &str, held: &str) -> Result<(), String> {
+    let deadline = Instant::now() + ROWS_WITHIN;
+    let css = format!("html[data-lpk-held=\"{held}\"]");
+    loop {
+        // The gear's tooltip comes with the listeners (`applyStrings`): with it, the page waits no more.
+        if there(c, "#settings-open[title]").await {
+            return Err(format!(
+                "the page was ready before {held} was held: `startup` was not held back"
+            ));
+        }
+        if let Ok(gear) = c.find(Locator::Css("#settings-open")).await {
+            gear.send_keys(keys)
+                .await
+                .map_err(|e| format!("a press for {held}: {e}"))?;
+        }
+        if there(c, &css).await {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "no press for {held} was held; page: {}",
+                page_state(c).await
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    gear.send_keys(ENTER)
-        .await
-        .map_err(|e| format!("Enter on the gear: {e}"))?;
-    gear.send_keys(&format!("{CONTROL}n"))
-        .await
-        .map_err(|e| format!("Ctrl+N: {e}"))?;
+}
+
+async fn run(c: &Client, go: &Path) -> Result<(), String> {
+    press_until_held(c, ENTER, "settings-open").await?;
+    press_until_held(c, &format!("{CONTROL}n"), "action-new").await?;
     if there(c, "dialog[open]").await || there(c, "#settings-open[title]").await {
         return Err("the page answered while `startup` was held".into());
     }

@@ -869,16 +869,19 @@ function wireControls() {
 
 // The window and its buttons are on screen before Rust has answered `startup`, which the listeners wait for (their
 // dialogs need the strings). A button pressed in that moment is held, the last one only, and pressed again once the
-// listeners are in. The command keys press their buttons, so they are held too.
+// listeners are in. The command keys press their buttons, so they are held too. `data-lpk-held` on <html> names the
+// button for the WebDriver harness.
 let heldPress = null;
 
 function holdPress(e) {
   heldPress = e.target.closest("button") ?? heldPress;
+  flags.lpkHeld = heldPress?.id ?? "";
 }
 
 // The listeners are in, or cannot come: from here on a press reaches its button directly.
 function takeHeldPress() {
   document.removeEventListener("click", holdPress, true);
+  delete flags.lpkHeld;
   const button = heldPress;
   heldPress = null;
   return button;
@@ -900,7 +903,11 @@ async function main() {
     showNotices([{ kind: "settings", error: startup.settings_warning }]);
   }
   wireSettings(startup.updater);
-  takeHeldPress()?.click();
+  const press = takeHeldPress();
+  // A verb from Explorer opens its own dialog: no second one under it.
+  if (!startup.activation || startup.activation.handler === "open") {
+    press?.click();
+  }
   await wireShell();
   // A command line that did not parse is shown, and the window still takes later verbs.
   if (startup.error) {

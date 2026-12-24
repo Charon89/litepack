@@ -770,12 +770,12 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
 
 **The procedure** (E8-8; one release):
 1. **Bump in a pull request:** `python -I scripts/e7-bump-version.py release <version>` (the workspace and `workers/`
-   versions, every own path requirement, `tauri.conf.json` and the NSIS overlay's `shell/<version>/`), then `cargo update
-   --workspace --offline` in the root and in `workers/`, and `python -I scripts/e7-preflight.py version`. A version is at
-   least a PATCH step; `-rc.N` for a pre-release; the first Store version is 1.0.0. NSIS keeps the numeric part only in its
-   version resource (`0.0.2-rc.1` and `0.0.2` both show `0.0.2.0`; `FileVersion`, `ProductVersion` and `DisplayVersion`
-   keep the full string, and upgrades compare with semver), so once the sparse package of E6-3 ships (a version registers
-   once), a release candidate uses up its PATCH.
+   versions, every own path requirement, `tauri.conf.json` and the NSIS overlay's `shell/<version>/`), then `cargo
+   update --workspace --offline` in the root, in `workers/` and in `fuzz/`, and `python -I scripts/e7-preflight.py
+   version`. A version is at least a PATCH step; `-rc.N` for a pre-release; the first Store version is 1.0.0. NSIS keeps
+   the numeric part only in its version resource (`0.0.2-rc.1` and `0.0.2` both show `0.0.2.0`; `FileVersion`,
+   `ProductVersion` and `DisplayVersion` keep the full string, and upgrades compare with semver), so once the sparse
+   package of E6-3 ships (a version registers once), a release candidate uses up its PATCH.
 2. **Merge with no skip marker:** the commit you will tag must not carry `[skip ci]` (or another skip marker) in its
    message: GitHub's documentation says a skip marker in the commit message of a push suppresses the workflows that
    `on: push` would start, and a tag push's head commit is the tagged commit (not tested here). Tag the merge commit, not
