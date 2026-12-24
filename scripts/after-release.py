@@ -23,7 +23,7 @@ DOWNLOAD = ROOT / "book/src/download.md"
 REPO = "Charon89/litepack"
 SITE = "https://charon89.github.io/litepack/"
 PACKAGE = "DmytroAndriushchenko.LitePack"
-SCHEMA = "1.12.0"
+SCHEMA = "1.28.0"  # the version microsoft/winget-pkgs' pull request template names
 # The six files people download, as (key, file name) with the version left open.
 FILES = {
     "x64-setup": "LitePack_{v}_x64-setup.exe",
