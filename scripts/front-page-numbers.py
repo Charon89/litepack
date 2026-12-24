@@ -111,7 +111,7 @@ def generated(text):
         "tape": [f"<style>.lp-home {{ --ours: {ours}; --other: {other}; }}</style>",
                  '<div class="lp-tape" aria-hidden="true"><i></i><b></b></div>',
                  f'<p class="lp-said"><strong>In our test, {MIXES["photo-doc"].lower()} packed to {ours}% of their size</strong> with Balanced. '
-                 f'The white mark is 7-Zip Ultra, at {other}%. <a href="#how-small-and-how-fast">How this was measured</a></p>'],
+                 f'The upright line is 7-Zip Ultra, at {other}%. <a href="#how-small-and-how-fast">How this was measured</a></p>'],
         "sizes": ["<p>Archive size, in % of the original files. Shorter is smaller.</p>", '<div class="lp-charts">',
                   *(line for mix, title in MIXES.items() for line in bars(text, mix, title)), "</div>"],
         "speeds": ["", "A smaller archive can take longer to make. For the photos and documents above:", "",

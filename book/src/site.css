@@ -1,15 +1,36 @@
 /* The front page and the download page (E9-2), included into each page's <style>. The palette, the display face and the
    amber "tape" bar are the app's own (apps/gui/styles.css). System fonts only; nothing is loaded from another host. */
-.lp-site {
+/* One palette for each of mdBook's themes (scripts/check-book-top.py compares them with the theme list). The first is Light. */
+html {
   --paper: #f4f6f8; --sheet: #ffffff; --ink: #17212b; --slate: #56657a; --rule: #d8dee6; --board: #355772;
-  --track: #dde4ec; --dash: #8fa0b2; --tape: #f2b53a; --tape-ink: #1c1604; --hero: #2c4c66; --link: #1f5f94;
+  --track: #dde4ec; --dash: #8fa0b2; --link: #1f5f94;
+  --hero: #d9e5ef; --hero-ink: #17212b; --hero-soft: #3a4c5f; --hero-line: #6f879d; --under: #b07400;
+  --tape: #f2b53a; --tape-ink: #1c1604;
+}
+html.rust {
+  --paper: #e1e1db; --sheet: #eeeeea; --ink: #262625; --slate: #57534c; --rule: #c6c3b9; --board: #7a4a32;
+  --track: #d0cdc4; --dash: #95887b; --link: #1b5577;
+  --hero: #45342e; --hero-ink: #ffffff; --hero-soft: #e6dad3; --hero-line: #a89186; --under: var(--tape);
+}
+html.coal {
+  --paper: #131516; --sheet: #1c1f21; --ink: #e6e8ea; --slate: #a5acb2; --rule: #31363a; --board: #a9b6c1;
+  --track: #2b3034; --dash: #6d767d; --link: #8fc1ea;
+  --hero: #2a2e31; --hero-ink: #ffffff; --hero-soft: #d3d7da; --hero-line: #838c93; --under: var(--tape);
+}
+html.navy {
+  --paper: #10171e; --sheet: #161f28; --ink: #e7ecf1; --slate: #a3b0be; --rule: #283542; --board: #8db3d2;
+  --track: #24303c; --dash: #5d7083; --link: #8fc1ea;
+  --hero: #1b3040; --hero-ink: #ffffff; --hero-soft: #dde7f0; --hero-line: #88a1b6; --under: var(--tape);
+}
+html.ayu {
+  --paper: #0f1419; --sheet: #171d24; --ink: #e6e1cf; --slate: #a8a698; --rule: #2a313a; --board: #ffb454;
+  --track: #252c35; --dash: #66717d; --link: #ffb454;
+  --hero: #080b0f; --hero-ink: #f8ecd4; --hero-soft: #cfc8b6; --hero-line: #77818c; --under: var(--tape);
+}
+.lp-site {
   --display: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font: 400 1.7rem/1.6 var(--text); color: var(--ink); background: var(--paper);
-}
-.navy .lp-site, .coal .lp-site, .ayu .lp-site {
-  --paper: #10171e; --sheet: #161f28; --ink: #e7ecf1; --slate: #a3b0be; --rule: #283542; --board: #8db3d2;
-  --track: #24303c; --dash: #5d7083; --hero: #1b3040; --link: #8fc1ea;
 }
 .lp-dark { display: none; }
 .navy .lp-light, .coal .lp-light, .ayu .lp-light { display: none; }
@@ -19,19 +40,20 @@
    these, so it keeps the book's own frame. */
 @media screen {
   html:has(.lp-site):not(:has(.lp-site ~ h1)) {
-    --bg: #f4f6f8; --page-padding: 0px; --sidebar-width: 0px;
+    --bg: var(--paper); --page-padding: 0px; --sidebar-width: 0px;
     & #mdbook-sidebar, & #mdbook-sidebar-toggle, & .menu-title, & .right-buttons, & .nav-wrapper, & .nav-wide-wrapper { display: none; }
     & #mdbook-page-wrapper { margin: 0; transform: none; transition: none; }
     & .content { padding: 0; overflow: visible; }
     & main { max-width: none; }
+    /* mdBook lays an invisible strip over the top of the window, above everything: it would take every click on the links. */
+    & #mdbook-menu-bar-hover-placeholder { visibility: hidden; }
     & #mdbook-menu-bar { position: absolute !important; top: 0.7rem !important; right: max(1.6rem, (100% - 112rem) / 2); left: auto; width: auto; margin: 0; background: none; border: 0; }
-    & #mdbook-menu-bar .icon-button { color: #d5e0ea; }
-    & #mdbook-menu-bar .icon-button:hover { color: #fff; }
+    & #mdbook-menu-bar .icon-button { color: var(--hero-soft); }
+    & #mdbook-menu-bar .icon-button:hover { color: var(--hero-ink); }
     & #mdbook-theme-list { left: auto; right: 0; }
     /* An open search pushes the band down: its two buttons then stand on the page's own color. */
-    &.light:has(#mdbook-search-wrapper:not(.hidden)) #mdbook-menu-bar .icon-button, &.rust:has(#mdbook-search-wrapper:not(.hidden)) #mdbook-menu-bar .icon-button { color: #56657a; }
+    &:has(#mdbook-search-wrapper:not(.hidden)) #mdbook-menu-bar .icon-button { color: var(--slate); }
     & #mdbook-search-wrapper { padding: 6rem 1.6rem 1.6rem; }
-    &:is(.navy, .coal, .ayu) { --bg: #10171e; }
     & main > hr { display: none; }
     & main > .lp-site ~ p { margin: 0; padding: 2.4rem 1.6rem 3.2rem; text-align: center; font-size: 1.4rem; opacity: 0.8; }
   }
@@ -49,32 +71,32 @@
 .lp-site a:is(:link, :visited) { color: var(--link); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
 .lp-site a:hover { text-decoration-thickness: 2px; }
 .lp-site :focus-visible { outline: 3px solid var(--board); outline-offset: 3px; border-radius: 3px; }
-.lp-site :is(.lp-hero, .lp-end) :focus-visible { outline-color: #fff; }
+.lp-site :is(.lp-hero, .lp-end) :focus-visible { outline-color: var(--hero-ink); }
 
 /* The band at the top: the way around, the headline, the tape. */
-.lp-hero { background: var(--hero); color: #fff; }
-.lp-hero a:is(:link, :visited) { color: #fff; }
+.lp-hero { background: var(--hero); color: var(--hero-ink); }
+.lp-hero a:is(:link, :visited) { color: var(--hero-ink); }
 .lp-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2.6rem; min-height: 6.4rem; padding-right: 10.6rem; font-size: 1.5rem; }
 .lp-nav a:is(:link, :visited) { text-decoration: none; padding: 0.6rem 0; }
-.lp-nav a:hover, .lp-nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--tape); text-decoration-thickness: 3px; text-underline-offset: 0.5em; }
+.lp-nav a:hover, .lp-nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--under); text-decoration-thickness: 3px; text-underline-offset: 0.5em; }
 .lp-nav a.lp-name { display: flex; align-items: center; gap: 1rem; margin-right: auto; font: 600 2.1rem/1 var(--display); text-decoration: none; }
 .lp-nav img { display: block; width: 3.2rem; height: 3.2rem; border-radius: 0.6rem; }
-.lp-lead { max-width: 42em; font-size: 2rem; color: #dde7f0; }
+.lp-lead { max-width: 42em; font-size: 2rem; color: var(--hero-soft); }
 .lp-hero h1 { font-size: clamp(3.8rem, 1.4rem + 5.6vw, 8rem); line-height: 1.04; font-stretch: 75%; letter-spacing: -0.005em; }
 
 .lp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.2rem; max-width: none !important; }
-.lp-actions a:is(:link, :visited) { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 5.2rem; padding: 0.8rem 2.4rem; border: 1px solid #8ea7bc; border-radius: 4px; font: 600 1.7rem/1.25 var(--text); text-decoration: none; }
-.lp-actions a:hover { border-color: #fff; background: rgb(255 255 255 / 0.08); }
+.lp-actions a:is(:link, :visited) { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 5.2rem; padding: 0.8rem 2.4rem; border: 1px solid var(--hero-line); border-radius: 4px; font: 600 1.7rem/1.25 var(--text); text-decoration: none; }
+.lp-actions a:hover { border-color: var(--hero-ink); background: color-mix(in srgb, var(--hero-ink) 8%, transparent); }
 .lp-actions a.lp-main:is(:link, :visited) { background: var(--tape); border-color: var(--tape); color: var(--tape-ink); }
 .lp-actions a.lp-main:hover { background: #ffc757; border-color: #ffc757; }
 .lp-actions small { margin-left: 1rem; font-weight: 400; font-size: 1.4rem; opacity: 0.85; }
 
 /* The tape: the app's own "packed into" bar, at the measured size. */
-.lp-tape { position: relative; height: 1.6rem; background: repeating-linear-gradient(90deg, #88a1b6 0 6px, transparent 6px 12px) 0 0 / 100% 1px no-repeat, repeating-linear-gradient(90deg, #88a1b6 0 6px, transparent 6px 12px) 0 100% / 100% 1px no-repeat; border-right: 1px solid #88a1b6; }
+.lp-tape { position: relative; height: 1.6rem; background: repeating-linear-gradient(90deg, var(--hero-line) 0 6px, transparent 6px 12px) 0 0 / 100% 1px no-repeat, repeating-linear-gradient(90deg, var(--hero-line) 0 6px, transparent 6px 12px) 0 100% / 100% 1px no-repeat; border-right: 1px solid var(--hero-line); }
 .lp-tape i { position: absolute; inset: 0 auto 0 0; width: calc(var(--ours) * 1%); background: var(--tape); }
-.lp-tape b { position: absolute; top: -0.5rem; bottom: -0.5rem; left: calc(var(--other) * 1%); width: 2px; background: #fff; }
-.lp-hero .lp-said { margin-top: -1rem; max-width: none; font-size: 1.5rem; color: #dde7f0; }
-.lp-said strong { color: #fff; }
+.lp-tape b { position: absolute; top: -0.5rem; bottom: -0.5rem; left: calc(var(--other) * 1%); width: 2px; background: var(--hero-ink); }
+.lp-hero .lp-said { margin-top: -1rem; max-width: none; font-size: 1.5rem; color: var(--hero-soft); }
+.lp-said strong { color: var(--hero-ink); }
 
 /* A page load packs the headline and its tape once. */
 @media (prefers-reduced-motion: no-preference) {
@@ -131,15 +153,15 @@
 .lp-list { display: grid; grid-template-columns: 1fr 1fr; gap: 3.6rem 6.4rem; margin-top: 4rem; }
 .lp-list p { margin-top: 0.4rem; }
 
-.lp-end { margin-top: clamp(5.6rem, 9vw, 10rem); padding: clamp(4.8rem, 7vw, 7.2rem) 0; background: var(--hero); color: #fff; }
+.lp-end { margin-top: clamp(5.6rem, 9vw, 10rem); padding: clamp(4.8rem, 7vw, 7.2rem) 0; background: var(--hero); color: var(--hero-ink); }
 .lp-end .lp-in { display: grid; gap: 2rem; }
-.lp-end p { color: #dde7f0; }
-.lp-end a:is(:link, :visited) { color: #fff; }
+.lp-end p { color: var(--hero-soft); }
+.lp-end a:is(:link, :visited) { color: var(--hero-ink); }
 
 /* The download page. */
 .lp-down .lp-top { padding: clamp(2.4rem, 5vw, 5.6rem) 0 clamp(4.8rem, 7vw, 7.2rem); display: grid; gap: 2.2rem; }
 .lp-down h1 { font-size: clamp(3.8rem, 2rem + 4vw, 6.4rem); }
-.lp-note { font-size: 1.5rem; color: #dde7f0; }
+.lp-note { font-size: 1.5rem; color: var(--hero-soft); }
 .lp-files { margin-top: 3.2rem; border-top: 1px solid var(--rule); }
 .lp-file { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 1.6rem 4.8rem; padding: 2.4rem 0; border-bottom: 1px solid var(--rule); }
 .lp-file p { margin-top: 0.4rem; }
