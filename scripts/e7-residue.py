@@ -251,7 +251,9 @@ ALLOW = [
        "reason": "the last-run time of Windows' own notification telemetry; LitePack sends no notification "
                  "(R418, CI run 51508541650)"} for k, n in NOTIFICATION_TIMES],
     # R417.
-    {"kind": "key", "path": DEFENDER_PUSH, "reason": DEFENDER},
+    {"kind": "key-only", "path": DEFENDER_PUSH, "signs": "+", "reason": DEFENDER},
+    *[{"kind": "value", "path": DEFENDER_PUSH, "name": n, "signs": "+", "reason": DEFENDER}
+      for n in ("appType", "Setting", "wnsId")],
     # R416.
     {"kind": "file-changed", "path": BROKER_SETTINGS,
      "reason": WAM + ": the broker package's own settings hive (R416, release.yml run 51268760929)"},
@@ -2082,8 +2084,12 @@ class Tests(unittest.TestCase):
         for name in ("appType", "Setting", "wnsId"):
             self.assertIn("R417", allowed("value", DEFENDER_PUSH, name, "+", snap()) or "", name)
         for path in (PUSH_BACKUP, PUSH_BACKUP + r"\org.litepack.gui", DEFENDER_PUSH + "X",
-                     PUSH_BACKUP + r"\Windows.Defender"):
+                     PUSH_BACKUP + r"\Windows.Defender", DEFENDER_PUSH + r"\org.litepack.gui"):
             self.assertIsNone(allowed("key", path, None, "+", snap()), path)
+        # Only added, and only the three values the runner showed.
+        self.assertIsNone(allowed("key", DEFENDER_PUSH, None, "-", snap()))
+        for name, sign in (("appType", "-"), ("appType", "~"), ("litepack", "+")):
+            self.assertIsNone(allowed("value", DEFENDER_PUSH, name, sign, snap()), (name, sign))
 
         # The database log: only with Defender's key added in the same diff, only changed, and only that file.
         def bad(files_before, files_after, *keys, before_keys=()):
@@ -2096,6 +2102,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(bad({wal: f()}, {wal: f(size=2)}, DEFENDER_PUSH), 0)
         self.assertEqual(bad({wal: f()}, {wal: f(size=2)}), 1)
         self.assertEqual(bad({wal: f()}, {wal: f(size=2)}, before_keys=(DEFENDER_PUSH,)), 1)
+        # Defender's key removed is no reason for a changed log: the key, its value and the log are residue.
+        reg = self.base["registry"]
+        self.assertEqual(diff(snap(dict(self.base["files"], **{wal: f()}), dict(reg, **{DEFENDER_PUSH: {"appType": '"x"'}})),
+                              snap(dict(self.base["files"], **{wal: f(size=2)}), reg), False)[1], 3)
         self.assertEqual(bad({}, {wal: f()}, DEFENDER_PUSH), 1)
         self.assertEqual(bad({wal: f()}, {}, DEFENDER_PUSH), 1)
         self.assertEqual(bad({shm: f()}, {shm: f(size=2)}, DEFENDER_PUSH), 1)
