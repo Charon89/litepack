@@ -1,6 +1,6 @@
 # Summary
 
-[LitePack](introduction.md)
+[Home](introduction.md)
 [Download](download.md)
 [About these docs](about.md)
 

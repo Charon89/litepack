@@ -1,5 +1,6 @@
 [book]
 title = "LitePack"
+description = "A free, open-source archiver for Windows that also shrinks photos, PDFs and Office files, and gives them back bit for bit."
 src = "src"
 language = "en"
 

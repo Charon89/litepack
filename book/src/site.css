@@ -1,0 +1,168 @@
+/* The front page and the download page (E9-2), included into each page's <style>. The palette, the display face and the
+   amber "tape" bar are the app's own (apps/gui/styles.css). System fonts only; nothing is loaded from another host. */
+.lp-site {
+  --paper: #f4f6f8; --sheet: #ffffff; --ink: #17212b; --slate: #56657a; --rule: #d8dee6; --board: #355772;
+  --track: #dde4ec; --dash: #8fa0b2; --tape: #f2b53a; --tape-ink: #1c1604; --hero: #2c4c66; --link: #1f5f94;
+  --display: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font: 400 1.7rem/1.6 var(--text); color: var(--ink); background: var(--paper);
+}
+.navy .lp-site, .coal .lp-site, .ayu .lp-site {
+  --paper: #10171e; --sheet: #161f28; --ink: #e7ecf1; --slate: #a3b0be; --rule: #283542; --board: #8db3d2;
+  --track: #24303c; --dash: #5d7083; --hero: #1b3040; --link: #8fc1ea;
+}
+.lp-dark { display: none; }
+.navy .lp-light, .coal .lp-light, .ayu .lp-light { display: none; }
+.navy .lp-dark, .coal .lp-dark, .ayu .lp-dark { display: inline; }
+
+/* mdBook's frame on these two pages: no sidebar, no page arrows, full width. The print page holds every chapter after
+   these, so it keeps the book's own frame. */
+@media screen {
+  html:has(.lp-site):not(:has(.lp-site ~ h1)) {
+    --bg: #f4f6f8; --page-padding: 0px; --sidebar-width: 0px;
+    & #mdbook-sidebar, & #mdbook-sidebar-toggle, & .menu-title, & .right-buttons, & .nav-wrapper, & .nav-wide-wrapper { display: none; }
+    & #mdbook-page-wrapper { margin: 0; transform: none; transition: none; }
+    & .content { padding: 0; overflow: visible; }
+    & main { max-width: none; }
+    & #mdbook-menu-bar { position: absolute !important; top: 0.7rem !important; right: max(1.6rem, (100% - 112rem) / 2); left: auto; width: auto; margin: 0; background: none; border: 0; }
+    & #mdbook-menu-bar .icon-button { color: #d5e0ea; }
+    & #mdbook-menu-bar .icon-button:hover { color: #fff; }
+    & #mdbook-theme-list { left: auto; right: 0; }
+    /* An open search pushes the band down: its two buttons then stand on the page's own color. */
+    &.light:has(#mdbook-search-wrapper:not(.hidden)) #mdbook-menu-bar .icon-button, &.rust:has(#mdbook-search-wrapper:not(.hidden)) #mdbook-menu-bar .icon-button { color: #56657a; }
+    & #mdbook-search-wrapper { padding: 6rem 1.6rem 1.6rem; }
+    &:is(.navy, .coal, .ayu) { --bg: #10171e; }
+    & main > hr { display: none; }
+    & main > .lp-site ~ p { margin: 0; padding: 2.4rem 1.6rem 3.2rem; text-align: center; font-size: 1.4rem; opacity: 0.8; }
+  }
+}
+
+.lp-in { box-sizing: border-box; max-width: 115.2rem; margin: 0 auto; padding: 0 1.6rem; }
+.lp-site :is(h1, h2, h3, p, ul, ol, figure) { margin: 0; }
+.lp-site :is(h1, h2, h3) { font-family: var(--display); font-weight: 600; text-wrap: balance; }
+.lp-site h2 { font-size: clamp(2.8rem, 2rem + 2vw, 4rem); line-height: 1.15; }
+.lp-site h3 { font-size: 2.1rem; line-height: 1.3; }
+.lp-site :is(h1, h2, h3) a.header:is(:link, :visited) { color: inherit; text-decoration: none; }
+.lp-site :not(pre) > code { padding: 0; background: none; color: inherit; font-size: 0.9em; white-space: nowrap; }
+.lp-site img { height: auto; }
+.lp-site p { line-height: 1.6; max-width: 66ch; }
+.lp-site a:is(:link, :visited) { color: var(--link); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+.lp-site a:hover { text-decoration-thickness: 2px; }
+.lp-site :focus-visible { outline: 3px solid var(--board); outline-offset: 3px; border-radius: 3px; }
+.lp-site :is(.lp-hero, .lp-end) :focus-visible { outline-color: #fff; }
+
+/* The band at the top: the way around, the headline, the tape. */
+.lp-hero { background: var(--hero); color: #fff; }
+.lp-hero a:is(:link, :visited) { color: #fff; }
+.lp-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2.6rem; min-height: 6.4rem; padding-right: 10.6rem; font-size: 1.5rem; }
+.lp-nav a:is(:link, :visited) { text-decoration: none; padding: 0.6rem 0; }
+.lp-nav a:hover, .lp-nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--tape); text-decoration-thickness: 3px; text-underline-offset: 0.5em; }
+.lp-nav a.lp-name { display: flex; align-items: center; gap: 1rem; margin-right: auto; font: 600 2.1rem/1 var(--display); text-decoration: none; }
+.lp-nav img { display: block; width: 3.2rem; height: 3.2rem; border-radius: 0.6rem; }
+.lp-lead { max-width: 42em; font-size: 2rem; color: #dde7f0; }
+.lp-hero h1 { font-size: clamp(3.8rem, 1.4rem + 5.6vw, 8rem); line-height: 1.04; font-stretch: 75%; letter-spacing: -0.005em; }
+
+.lp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.2rem; max-width: none !important; }
+.lp-actions a:is(:link, :visited) { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 5.2rem; padding: 0.8rem 2.4rem; border: 1px solid #8ea7bc; border-radius: 4px; font: 600 1.7rem/1.25 var(--text); text-decoration: none; }
+.lp-actions a:hover { border-color: #fff; background: rgb(255 255 255 / 0.08); }
+.lp-actions a.lp-main:is(:link, :visited) { background: var(--tape); border-color: var(--tape); color: var(--tape-ink); }
+.lp-actions a.lp-main:hover { background: #ffc757; border-color: #ffc757; }
+.lp-actions small { margin-left: 1rem; font-weight: 400; font-size: 1.4rem; opacity: 0.85; }
+
+/* The tape: the app's own "packed into" bar, at the measured size. */
+.lp-tape { position: relative; height: 1.6rem; background: repeating-linear-gradient(90deg, #88a1b6 0 6px, transparent 6px 12px) 0 0 / 100% 1px no-repeat, repeating-linear-gradient(90deg, #88a1b6 0 6px, transparent 6px 12px) 0 100% / 100% 1px no-repeat; border-right: 1px solid #88a1b6; }
+.lp-tape i { position: absolute; inset: 0 auto 0 0; width: calc(var(--ours) * 1%); background: var(--tape); }
+.lp-tape b { position: absolute; top: -0.5rem; bottom: -0.5rem; left: calc(var(--other) * 1%); width: 2px; background: #fff; }
+.lp-hero .lp-said { margin-top: -1rem; max-width: none; font-size: 1.5rem; color: #dde7f0; }
+.lp-said strong { color: #fff; }
+
+/* A page load packs the headline and its tape once. */
+@media (prefers-reduced-motion: no-preference) {
+  .lp-home h1 { animation: lp-pack 1.1s 0.25s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
+  .lp-tape i { animation: lp-tape 1.1s 0.25s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
+}
+@keyframes lp-pack { from { font-stretch: 100%; } }
+@keyframes lp-tape { from { width: 100%; } }
+
+.lp-home .lp-top { padding: clamp(3rem, 6vw, 7rem) 0 0; display: grid; gap: 2.6rem; }
+.lp-home .lp-top .lp-tape { margin-top: 2rem; }
+.lp-window { width: 100%; vertical-align: top; border-radius: 8px; box-shadow: 0 0 0 1px rgb(12 26 38 / 0.35), 0 2.4rem 5rem -1.6rem rgb(12 26 38 / 0.55); }
+/* The window stands with its lower part on the page below the band. */
+.lp-shot { margin-top: 4rem; background: linear-gradient(transparent 55%, var(--paper) 55%); }
+
+.lp-part { padding: clamp(5.6rem, 9vw, 10rem) 0 0; }
+.lp-part > .lp-in > h2 + p { margin-top: 1.6rem; font-size: 1.9rem; color: var(--slate); }
+
+/* What happens to one file: the same bar pattern goes in and comes out. */
+.lp-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4.8rem; margin-top: 4.4rem !important; padding: 0; list-style: none; }
+.lp-steps svg { display: block; width: 100%; height: 6.4rem; margin-bottom: 1.8rem; color: var(--board); }
+.lp-steps .lp-packed svg { width: calc(var(--ours) * 1%); color: var(--tape); }
+.lp-steps p { margin-top: 0.6rem; }
+
+/* The measurement. */
+.lp-sheet { margin-top: clamp(5.6rem, 9vw, 10rem); padding: clamp(4.8rem, 7vw, 8rem) 0; background: var(--sheet); border-block: 1px solid var(--rule); }
+.lp-sheet > .lp-in > h2 + p { margin-top: 1.2rem; color: var(--slate); }
+.lp-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 3.2rem 6.4rem; margin-top: 3.6rem; }
+.lp-charts h3 { margin-bottom: 1.4rem; }
+.lp-charts ul { display: grid; gap: 1.1rem; padding: 0; list-style: none; line-height: 1.3; }
+.lp-charts li { display: grid; grid-template-columns: 1fr auto; gap: 0.4rem 1rem; font-size: 1.5rem; color: var(--slate); }
+.lp-charts li::after { content: ""; grid-column: 1 / -1; height: 1.2rem; background: linear-gradient(var(--dash) 0 0) 0 0 / calc(var(--v) * 1%) 100% no-repeat, var(--track); }
+.lp-charts li.lp-ours { font-weight: 600; color: var(--ink); }
+.lp-charts li.lp-ours::after { background: linear-gradient(var(--tape) 0 0) 0 0 / calc(var(--v) * 1%) 100% no-repeat, var(--track); }
+.lp-charts span:last-child { font-variant-numeric: tabular-nums; }
+.lp-speed { display: grid; grid-template-columns: 1fr 1fr; gap: 2.4rem 6.4rem; margin-top: 4.8rem; }
+.lp-speed p + p { margin-top: 1.4rem; }
+.lp-speed p:last-child { font-size: 1.5rem; color: var(--slate); }
+.lp-site table { width: 100%; margin: 0; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.lp-site table :is(th, td) { padding: 0.9rem 0 0.9rem 1.6rem; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: right; }
+.lp-site table :is(th, td):first-child { padding-left: 0; text-align: left; }
+.lp-site table td:not(:first-child) { white-space: nowrap; }
+.lp-site table th { font-weight: 600; color: var(--slate); }
+.lp-site table :is(thead, thead tr, tbody tr, tbody tr:nth-child(2n)) { border: 0; background: none; }
+
+/* Two views of the app beside what they are for. */
+.lp-view { display: grid; grid-template-columns: 5fr 7fr; align-items: center; gap: 3.2rem 6.4rem; margin-top: 4.8rem; }
+.lp-view:nth-of-type(even) { grid-template-columns: 7fr 5fr; }
+.lp-view:nth-of-type(even) > div:first-child { order: 1; }
+.lp-view h3 { font-size: 2.6rem; }
+.lp-view p { margin-top: 1rem; }
+.lp-view img { width: 100%; vertical-align: top; border-radius: 6px; box-shadow: 0 0 0 1px var(--rule); }
+
+.lp-list { display: grid; grid-template-columns: 1fr 1fr; gap: 3.6rem 6.4rem; margin-top: 4rem; }
+.lp-list p { margin-top: 0.4rem; }
+
+.lp-end { margin-top: clamp(5.6rem, 9vw, 10rem); padding: clamp(4.8rem, 7vw, 7.2rem) 0; background: var(--hero); color: #fff; }
+.lp-end .lp-in { display: grid; gap: 2rem; }
+.lp-end p { color: #dde7f0; }
+.lp-end a:is(:link, :visited) { color: #fff; }
+
+/* The download page. */
+.lp-down .lp-top { padding: clamp(2.4rem, 5vw, 5.6rem) 0 clamp(4.8rem, 7vw, 7.2rem); display: grid; gap: 2.2rem; }
+.lp-down h1 { font-size: clamp(3.8rem, 2rem + 4vw, 6.4rem); }
+.lp-note { font-size: 1.5rem; color: #dde7f0; }
+.lp-files { margin-top: 3.2rem; border-top: 1px solid var(--rule); }
+.lp-file { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 1.6rem 4.8rem; padding: 2.4rem 0; border-bottom: 1px solid var(--rule); }
+.lp-file p { margin-top: 0.4rem; }
+.lp-file .lp-pair { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0; }
+.lp-pair a:is(:link, :visited) { display: grid; min-width: 12rem; padding: 0.8rem 1.6rem; border: 1px solid var(--slate); border-radius: 4px; color: var(--ink); font-weight: 600; font-size: 1.5rem; line-height: 1.35; text-decoration: none; }
+.lp-pair a:hover { border-color: var(--ink); background: var(--track); }
+.lp-pair small { font-weight: 400; font-size: 1.3rem; color: var(--slate); }
+.lp-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4.8rem 6.4rem; }
+.lp-cols h2 { font-size: 2.6rem; }
+.lp-cols p { margin-top: 1.2rem; }
+.lp-site pre { margin: 1.4rem 0 0; }
+.lp-site pre + p { margin-top: 1.4rem; }
+.lp-site pre > code { display: block; padding: 1.4rem 1.6rem; overflow-x: auto; border-radius: 4px; background: var(--track); color: var(--ink); font-size: 1.4rem; }
+
+@media (max-width: 860px) {
+  .lp-site { font-size: 1.6rem; }
+  .lp-steps, .lp-charts, .lp-speed, .lp-view, .lp-view:nth-of-type(even), .lp-list, .lp-cols, .lp-file { grid-template-columns: 1fr; }
+  .lp-view:nth-of-type(even) > div:first-child { order: 0; }
+  .lp-steps { gap: 3.6rem; }
+  .lp-lead { font-size: 1.8rem; }
+  .lp-site table :is(th, td) { padding-left: 1rem; }
+  .lp-actions a:has(small) { flex-direction: column; align-items: flex-start; }
+  .lp-actions small { margin-left: 0; }
+  .lp-nav { padding: 0 0 1rem; gap: 0 2rem; }
+  .lp-nav a.lp-name { flex-basis: 100%; min-height: 5.6rem; padding: 0; }
+}
