@@ -192,7 +192,10 @@ pub(crate) async fn connect_args(
             .connect(&url)
             .await
         {
-            Ok(c) => return c,
+            Ok(c) => {
+                wait_until_wired(&c).await;
+                return c;
+            }
             // Only an unreachable driver is waited for; a refused session fails at once.
             Err(
                 e @ (NewSessionError::Failed(_)
@@ -207,6 +210,21 @@ pub(crate) async fn connect_args(
                 gui_says(work)
             ),
         }
+    }
+}
+
+/// Waits until the page answers its buttons. `main` in `apps/gui/main.js` gives the gear its tooltip and adds the
+/// buttons' listeners in one step, once Rust has answered its first two calls; a key pressed before that is lost, as
+/// on a cold first start in CI on 2026-12-24.
+async fn wait_until_wired(c: &Client) {
+    let deadline = Instant::now() + ROWS_WITHIN;
+    while c.find(Locator::Css("#settings-open[title]")).await.is_err() {
+        if Instant::now() >= deadline {
+            // Not a failure here: the test's own wait fails next, and says what the page shows.
+            eprintln!("the page's buttons were not ready within {ROWS_WITHIN:?}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
