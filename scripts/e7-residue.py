@@ -228,13 +228,7 @@ MOZILLA_EXCEPT = r"\\NativeMessagingHosts(\\|$)|litepack|ycx-|yvgrcnpx"
 # keyed by its AppUserModelID, org.litepack.gui (ROT13 below), beside the one keyed by the program's path that the
 # allow-list already has ({run13}); Explorer keeps these after a program is uninstalled.
 USERASSIST_LITEPACK_AUMID = "bet.yvgrcnpx.thv"
-# R416 (release.yml run 51268760929's verify-x64, job 159114660076, windows-2025, v0.0.3): the account broker's own
-# settings hive, written 16 ms after a file of its token cache (R313) while the portable GUI started.
-BROKER_SETTINGS = r"%LOCALAPPDATA%\Packages\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy\Settings\settings.dat"
 ALLOW = [
-    # R416.
-    {"kind": "file-changed", "path": BROKER_SETTINGS,
-     "reason": WAM + ": the broker package's own settings hive (R416, release.yml run 51268760929)"},
     # R415.
     {"kind": "value", "path": USERASSIST_COUNT, "name": USERASSIST_LITEPACK_AUMID, "signs": "+~",
      "reason": "Explorer's usage record (UserAssist) of the GUI keyed by its AppUserModelID, org.litepack.gui "
@@ -2052,16 +2046,6 @@ class Tests(unittest.TestCase):
         for kind, path in (("key", SECURITY_MAINTENANCE + "X"), ("value", CURRENT_VERSION + r"\Security"),
                            ("key", CURRENT_VERSION + r"\Action Center")):
             self.assertIsNone(allowed(kind, path, "x", "+", snap()), path)
-
-    def test_r416_the_account_brokers_settings_hive_changed_and_its_siblings_not(self):
-        self.assertIn("R416", allowed("file", BROKER_SETTINGS, None, "~", snap()) or "")
-        settings = BROKER_SETTINGS.rsplit("\\", 1)[0]
-        misses = [("+", BROKER_SETTINGS), ("-", BROKER_SETTINGS), ("~", settings + r"\settings.dat.LOG1"),
-                  ("~", settings + r"\roaming.lock"), ("~", settings + r"\Sub\settings.dat"),
-                  ("~", settings.rsplit("\\", 1)[0] + r"\LocalState\settings.dat"),
-                  ("~", BROKER_SETTINGS.replace("BrokerPlugin", "BrokerPluginX"))]
-        for sign, path in misses:
-            self.assertIsNone(allowed("file", path, None, sign, snap()), (sign, path))
 
     def test_r413_the_start_menu_hosts_settings_log_changed_and_its_siblings_not(self):
         for leaf in ("settings.dat.LOG2", "settings.dat.LOG1", "Settings.dat.log2"):
