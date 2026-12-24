@@ -112,7 +112,7 @@ every tool, setting and kind of file; the numbers here come from
 <h2 id="built-to-be-trusted">Built to be trusted</h2>
 <div class="lp-list">
 <div><h3>Every chunk is checked</h3><p>LitePack checks the data as it reads it, so a damaged archive is reported, not silently unpacked.</p></div>
-<div><h3>Other formats run in a sandbox</h3><p>ZIP, 7z, RAR and the rest are read by a separate process that cannot reach your other files or the network. See the <a href="security.html">security model</a>.</p></div>
+<div><h3>Other formats run in a sandbox</h3><p>ZIP, 7z, RAR and the rest are read by a separate process in a Windows sandbox, with no permission for your other files or the network. See the <a href="security.html">security model</a>.</p></div>
 <div><h3>No tracking</h3><p>The update check is the only request the app makes on its own, and you can turn it off. See <a href="privacy.html">privacy</a>.</p></div>
 <div><h3>An open format</h3><p>The <a href="spec/lpk-v1.html"><code>.lpk</code> specification</a> is public, and an independent decoder, <code>lpk-check</code>, ships with LitePack.</p></div>
 </div>

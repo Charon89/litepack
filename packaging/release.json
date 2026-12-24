@@ -1,0 +1,20 @@
+{
+  "version": "0.0.3",
+  "date": "2026-12-24",
+  "size": {
+    "LitePack_0.0.3_x64-setup.exe": 11737776,
+    "LitePack_0.0.3_arm64-setup.exe": 10849208,
+    "litepack-0.0.3-windows-x64-portable.zip": 11382380,
+    "litepack-0.0.3-windows-arm64-portable.zip": 10465832,
+    "litepack-0.0.3-windows-x64-cli.zip": 4985415,
+    "litepack-0.0.3-windows-arm64-cli.zip": 4600528
+  },
+  "sha256": {
+    "LitePack_0.0.3_x64-setup.exe": "3a845a1cd700b51dd43f34febcd74cb0f9e169a620c5e1c17b5bacae31a8c77a",
+    "LitePack_0.0.3_arm64-setup.exe": "1b89036e5e5dbcf477e969d4f0af408e5e58fb74b6603fd572474637f3bda73e",
+    "litepack-0.0.3-windows-x64-portable.zip": "f75a21bf2d142ecfef73d86e1ef5446ff97e3ef298a837c8a3872d08a3e653cb",
+    "litepack-0.0.3-windows-arm64-portable.zip": "b8b02271e35bbe9c6509ed827bb496382a96d2417b0484a94bbace79a941b5bc",
+    "litepack-0.0.3-windows-x64-cli.zip": "228a260f3d84a48bf5220578d719e5ccfc5091d0d4fc75a769a824d042ee5499",
+    "litepack-0.0.3-windows-arm64-cli.zip": "948153fa3d365a69ec6078ff493097374750af2825eb1dce34caeb3509a6ffb8"
+  }
+}

@@ -1,11 +1,12 @@
 """What the repository says about the latest published release: winget's manifests and the download page's links (E7-9).
 
-    python -I scripts/after-release.py 0.0.3       # after publishing v0.0.3: reads it with gh, writes the four files
-    python -I scripts/after-release.py --check     # offline: the committed files agree with each other
+    python -I scripts/after-release.py 0.0.3       # after publishing v0.0.3: reads it with gh, writes the five files
+    python -I scripts/after-release.py --check     # offline: the committed files say what packaging/release.json says
     python -I scripts/after-release.py --self-test
 
-The version, the date, the file names, their SHA-256 and their sizes come from the published release; none is typed. The
-script refuses a draft, a pre-release and a release GitHub does not mark as the latest. It publishes nothing: sending the
+The version, the date, the file names, their SHA-256 and their sizes come from the published release; none is typed. They
+are kept in packaging/release.json, and --check compares the manifests and the page with that record; being offline, it
+cannot see that a newer release exists. The script refuses a draft, a pre-release and a release GitHub does not mark as the latest. It publishes nothing: sending the
 manifests to microsoft/winget-pkgs is the owner's step (docs/RELEASING.md). The standard library only.
 """
 
@@ -16,6 +17,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+RECORD = ROOT / "packaging/release.json"
 WINGET = ROOT / "packaging/winget"
 DOWNLOAD = ROOT / "book/src/download.md"
 REPO = "Charon89/litepack"
@@ -167,40 +169,31 @@ def published(version):
         if name not in sums or name not in assets or assets[name].get("digest") != f"sha256:{sums[name]}":
             sys.exit(f"{name}: not in the release, or its digest is not the one of SHA256SUMS")
         size[name] = assets[name]["size"]
-    return {"version": version, "date": data["publishedAt"][:10], "sha256": sums, "size": size}
+    return {"version": version, "date": data["publishedAt"][:10], "size": size, "sha256": {name: sums[name] for name in size}}
 
 
-def problems(texts, page):
-    """What does not agree between the committed manifests and the download page."""
-    bad = []
-    wanted = {f"{PACKAGE}.yaml", f"{PACKAGE}.installer.yaml", f"{PACKAGE}.locale.en-US.yaml"}
-    if set(texts) != wanted:
-        return [f"the manifests are not the three expected files: {sorted(set(texts) ^ wanted)}"]
-    installer = texts[f"{PACKAGE}.installer.yaml"]
-    found = re.search(r"^PackageVersion: (\d+\.\d+\.\d+)$", texts[f"{PACKAGE}.yaml"], re.M)
-    date = re.search(r"^ReleaseDate: (\d{4}-\d\d-\d\d)$", installer, re.M)
-    sums = re.findall(r"^  InstallerSha256: ([0-9A-F]{64})$", installer, re.M)
-    if not found or not date or len(sums) != 2 or sums[0] == sums[1]:
-        return ["the manifests hold no version, no date or not two different SHA-256 values"]
-    v, files = found[1], names(found[1])
-    size = {}
-    for name in files.values():
-        shown = re.findall(rf'href="{re.escape(address(v, name))}">[^<]*<small>(?:Intel or AMD, )?(\d+\.\d) MB</small>', page)
-        if len(shown) != 1:
-            bad.append(f"the download page does not link {name} exactly once")
-        size[name] = float(shown[0]) * 1e6 if shown else 0
-    release = {"version": v, "date": date[1], "size": size,
-               "sha256": {files["x64-setup"]: sums[0].lower(), files["arm64-setup"]: sums[1].lower()}}
-    bad += [f"{name} is not what the script writes" for name, text in manifests(release).items() if texts[name] != text]
-    if not bad and fill(page, release) != page:
-        bad.append("a generated part of the download page is not what the script writes for the manifests' version and date")
-    if page.count("/releases/download/") != len(files):
-        bad.append("another download link on the download page")
+def problems(release, texts, page):
+    """What in the committed manifests and on the download page is not what the release's record gives."""
+    files = set(names(release["version"]).values())
+    if set(release["size"]) != files or set(release["sha256"]) != files:
+        return ["packaging/release.json does not hold the six files of its version"]
+    wanted = manifests(release)
+    bad = [f"{name}: not one of winget's three manifests" for name in sorted(set(texts) - set(wanted))]
+    bad += [f"{name} is not what the script writes" for name, text in wanted.items() if texts.get(name) != text]
+    if fill(page, release) != page:
+        bad.append("a generated part of the download page is not what the script writes")
+    # Outside the generated parts the page names no release and no file of one: such a link would grow old unseen.
+    rest = page
+    for name in page_parts(release):
+        begin, end = marks(name)
+        rest = rest.partition(begin)[0] + rest.partition(end)[2]
+    if "/releases/download/" in rest or "/releases/tag/" in rest:
+        bad.append("a link to one release beside the generated parts of the download page")
     return bad
 
 
 def committed():
-    return ({p.name: p.read_text(encoding="utf-8") for p in sorted(WINGET.glob("*.yaml"))},
+    return (json.loads(RECORD.read_text(encoding="utf-8")), {p.name: p.read_text(encoding="utf-8") for p in sorted(WINGET.glob("*.yaml"))},
             DOWNLOAD.read_text(encoding="utf-8"))
 
 
@@ -210,23 +203,31 @@ def self_test():
                "sha256": {n: f"{i:064x}" for i, n in enumerate(files.values(), 10)}}
     empty = "# Download\n\n" + "\n\nText.\n\n".join("\n".join(marks(name)) for name in page_parts(release)) + "\n"
     texts, page = manifests(release), fill(empty, release)
-    assert problems(texts, page) == [], problems(texts, page)
+    assert problems(release, texts, page) == [], problems(release, texts, page)
     assert "released on 5 January 2027" in page and "11.7 MB" in page
     inst = f"{PACKAGE}.installer.yaml"
+    x64, arm64 = f"{10:064X}", f"{11:064X}"
+    swapped = texts[inst].replace(x64, "-").replace(arm64, x64).replace("-\n- Architecture: arm64", arm64 + "\n- Architecture: arm64")
+    assert swapped.count(x64) == swapped.count(arm64) == 1 and swapped != texts[inst]
     cases = {
         "another version in one manifest": ({**texts, inst: texts[inst].replace("PackageVersion: 1.2.3", "PackageVersion: 1.2.4")}, page),
-        "one SHA-256 for both installers": ({**texts, inst: texts[inst].replace(f"{11:064X}", f"{10:064X}")}, page),
+        "one SHA-256 for both installers": ({**texts, inst: texts[inst].replace(arm64, x64)}, page),
+        "the two SHA-256 values swapped": ({**texts, inst: swapped}, page),
+        "a SHA-256 of zeros": ({**texts, inst: texts[inst].replace(x64, "0" * 64)}, page),
         "another date on the page": (texts, page.replace("5 January", "6 January")),
+        "another size on the page": (texts, page.replace("11.7 MB", "99.9 MB", 1)),
         "an old version's link on the page": (texts, page.replace("download/v1.2.3/LitePack_1.2.3_x64", "download/v1.2.2/LitePack_1.2.2_x64")),
         "another repository on the page": (texts, page.replace(REPO, "someone/litepack")),
         "a manifest missing": ({k: t for k, t in texts.items() if k != inst}, page),
         "a stray manifest": ({**texts, "Other.yaml": ""}, page),
         "a generated part removed": (texts, page.replace(marks("files")[0], "")),
         "a download link beside it": (texts, page + f'<a href="{address("1.2.3", files["x64-cli"])}">x</a>'),
+        "an old release's page beside it": (texts, page + f'<a href="https://github.com/{REPO}/releases/tag/v1.2.2">x</a>'),
     }
     for name, case in cases.items():
-        assert problems(*case), f"not found: {name}"
-    print(f"after-release self-test: {len(cases)} planted differences found")
+        assert problems(release, *case), f"not found: {name}"
+    assert problems({**release, "size": {}}, texts, page), "not found: a record without its files"
+    print(f"after-release self-test: {len(cases) + 1} planted differences found")
 
 
 def main(args):
@@ -236,18 +237,19 @@ def main(args):
         bad = problems(*committed())
         if bad:
             sys.exit("\n".join(bad))
-        return print("after-release: winget's manifests and the download page agree")
+        return print("after-release: winget's manifests and the download page say what packaging/release.json says")
     if len(args) != 1 or args[0].startswith("-"):
         sys.exit(__doc__)
     release = published(args[0].removeprefix("v"))
     WINGET.mkdir(parents=True, exist_ok=True)
+    RECORD.write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8", newline="\n")
     for name, text in manifests(release).items():
         (WINGET / name).write_text(text, encoding="utf-8", newline="\n")
     page = fill(DOWNLOAD.read_text(encoding="utf-8"), release)
     if page is None:
         sys.exit("the download page lacks a generated part")
     DOWNLOAD.write_text(page, encoding="utf-8", newline="\n")
-    print(f"wrote winget's manifests and the download page's links for {release['version']}; now: winget validate --manifest packaging/winget")
+    print(f"wrote packaging/release.json, winget's manifests and the download page's links for {release['version']}; now: winget validate --manifest packaging/winget")
 
 
 if __name__ == "__main__":

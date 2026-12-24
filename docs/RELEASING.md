@@ -802,8 +802,9 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
    the latest release, and without that mark they never see it. Then run `updater-sign.py verify <version>` again, which
    also checks that mark. This workflow never publishes.
 10. **After a final version is public** (E7-9, D-192): `python -I scripts/after-release.py <version>` reads the public
-   release and writes winget's three manifests (`packaging/winget/`) and the download page's links (`book/src/download.md`);
-   then `winget validate --manifest packaging/winget`, and commit the four files. Until then the download page offers the
+   release and writes its record (`packaging/release.json`), winget's three manifests (`packaging/winget/`) and the
+   download page's links (`book/src/download.md`); then `winget validate --manifest packaging/winget`, and commit the
+   five files. Until then the download page offers the
    previous version, whose links keep working. **Sending the manifests to winget is the owner's step:** a pull request to
    `microsoft/winget-pkgs` that adds the three files, unchanged, as
    `manifests/d/DmytroAndriushchenko/LitePack/<version>/`. Never send one for a pre-release or a draft.
