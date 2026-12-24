@@ -1,9 +1,9 @@
 # LitePack security notes: the worker model
 
-Status: the worker-model section of PLAN E4-8, written 2026-10-27 against `main` and the decisions it cites. Every
-statement names the decision (`D-NN`) or the code that carries it; nothing here describes planned work as done.
-The full design and its sources are in `docs/notes/e4-design.md`. The root `SECURITY.md` (policy and contact) is
-E9-7's task.
+Status: the worker-model section of PLAN E4-8, written 2026-10-27 against `main` and the decisions it cites; the
+libarchive worker and the fuzzing schedule brought up to date on 2026-12-24. Every statement names the decision
+(`D-NN`) or the code that carries it; nothing here describes planned work as done. The full design and its sources are
+in `docs/notes/e4-design.md`. The root `SECURITY.md` (policy and contact) is E9-7's task.
 
 ## 1. What runs where
 
@@ -15,8 +15,8 @@ E9-7's task.
   bounded by the format's memory rules (D-66, D-67, D-68, D-116) and fuzzed (section 6). The host also detects the
   format of every other archive by magic bytes only (`lpk_core::foreign::detect`, D-106) and owns every file
   write (D-99 (4)).
-- **The worker** (`lpk-worker`, built in the separate `workers/` cargo workspace) runs every foreign-format
-  parser: ZIP, 7z, tar and the single compressed streams, all pure Rust with no C codec (D-106). The workers'
+- **The worker** (`lpk-worker`, built in the separate `workers/` cargo workspace) runs the pure-Rust
+  foreign-format parsers: ZIP, 7z, tar and the single compressed streams, with no C codec (D-106). The workers'
   `deny.toml` bans the C codec crates and `scripts/check-worker-symbols.sh` fails a release worker whose map holds
   C codec symbols or the test-only `faults` feature (D-99 (1)). One worker per opened archive, never reused, so a
   password and parser state die with it (`docs/notes/e4-design.md` section 1).
@@ -24,8 +24,11 @@ E9-7's task.
   control frames at most 64 KiB, `Entries` and `Data` at most 1 MiB), every length and count checked against the
   bytes left before allocating, the worker's `Hello` (protocol and build) required within 10 s (D-99 (2)).
   Requests are `Open` (with the password, held in `Zeroizing` buffers), `List`, `ReadMember`, `Cancel`, `Close`.
-- The libarchive worker for RAR, ISO, CAB and the rest (E4-4) is not on `main`; until it lands RAR is refused
-  before any worker starts (D-106 (2)).
+- **The libarchive worker** (`lpk-worker-libarchive`, a binary of its own) reads RAR, ISO, CAB and the other formats
+  of `docs/FORMATS.md` that the first worker does not. Its parsers and its codecs (zlib, liblzma, zstd) are C code,
+  so on Windows the LPAC AppContainer of section 2 is its only sandbox, and a request for the restricted token is
+  refused with a named error. libarchive reports no packed ranges, so the host's overlap check has nothing to check
+  there; every other host limit applies (D-149 (4)).
 
 ## 2. What the worker can and cannot reach (Windows)
 
@@ -124,15 +127,14 @@ the destination and that no partial file remains.
 
 ## 6. Fuzzing (E4-6)
 
-29 targets cover every parser: the `.lpk` decoders and peels, the foreign readers (`foreign_zip`, `foreign_7z`,
-`foreign_tar`) and the worker protocol (`worker_proto`). `fuzz.yml` runs one job per target, 600 s nightly and
-3,600 s on Mondays, with a persistent corpus; a check fails the workflow when the matrix and `fuzz/fuzz_targets/`
-differ; every build uses `--no-cfg-fuzzing` so the fuzzer sees the shipped checks (D-114). The findings of E4-6's
-own runs were fixed with their inputs kept as seeds (D-115, D-116). The first nightly run on `main` (run
+30 targets cover every parser: the `.lpk` decoders and peels, the foreign readers (`foreign_zip`, `foreign_7z`,
+`foreign_tar`, `foreign_libarchive`) and the worker protocol (`worker_proto`). `fuzz.yml` runs one job per file of
+`fuzz/fuzz_targets/`, 600 s every sixth day of the month (D-185), with a persistent corpus; every build uses
+`--no-cfg-fuzzing` so the fuzzer sees the shipped checks (D-114). The findings of E4-6's own runs were fixed with their inputs kept as seeds (D-115, D-116). The first nightly run on `main` (run
 40444702572) found two more, both fixed with their inputs kept as seeds: `deflate_recreate`, a panic in the
 vendored `preflate-rs`, now an error instead (vendor changes 15 and 16, D-122), and `jpeg_reconstruct`, an
 underflow in `lepton_jpeg`, now refused by five more structural checks before the library reads the stream
-(D-121). `foreign_libarchive` waits for E4-4.
+(D-121).
 
 ## 7. Extraction policy on Windows (E6-6, E6-0)
 

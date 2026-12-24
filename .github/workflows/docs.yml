@@ -39,10 +39,14 @@ jobs:
         run: |
           bash scripts/check-book-sources.sh --self-test
           bash scripts/check-book-sources.sh
-      - name: Front page numbers (the charts, the front page's table and the README's equal the committed report; no other number, E9-2)
+      - name: Front page numbers (the charts, the front page's figures and the README's equal the committed report; no other number, E9-2)
         run: |
           python3 -I scripts/front-page-numbers.py --self-test
           python3 -I scripts/front-page-numbers.py --check
+      - name: Download page and winget's manifests (as packaging/release.json gives them, E7-9)
+        run: |
+          python3 -I scripts/after-release.py --self-test
+          python3 -I scripts/after-release.py --check
       - name: Build the book
         run: mdbook build book
       - name: Link check (offline; external links listed, not fetched)

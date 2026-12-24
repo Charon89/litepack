@@ -45,8 +45,8 @@ All of it stays on the computer and is sent nowhere.
 - It sends nothing beyond what any HTTPS request carries. GitHub, which serves the file, sees your IP address and
   the request headers, such as `Host`, `Accept` and the User-Agent `tauri-plugin-updater/` with that library's version. GitHub redirects the request to a second GitHub host, so GitHub's servers answer it. The address carries no LitePack version, no system and no identifier.
 - It is on by default. It can be turned off: in the GUI's **Settings**, clear the box **Check for updates**. The setting is saved on your computer and read when the program starts, so clearing it takes effect from the next start; with it cleared, the program makes no request at all.
-- The check also makes no request unless the program holds the public key that verifies releases. No release exists
-  yet, so no build holds one, and no build makes the request today.
+- The check also makes no request unless the program holds the public key that verifies releases. The published
+  releases hold it, since 0.0.2; a build without one never makes the request.
 - A failed check is written to the program's error output only. It is sent nowhere.
 - When a newer version exists, the GUI shows it with **Install and restart**, **Later** and **Skip this version**.
   Only **Install and restart** downloads anything: the new version's installer, from an address under
