@@ -192,6 +192,24 @@ pub mod webdriver {
     /// refusal), for the harness, which cannot read a windowed exe's stderr.
     pub const WEBDRIVER_LOG_ENV: &str = "LPK_GUI_WEBDRIVER_LOG";
 
+    /// A file the `startup` command waits for before it answers (at most [`HOLD_STARTUP_AT_MOST`]):
+    /// the harness presses a button while the page has no listeners yet, then writes the file.
+    pub const HOLD_STARTUP_ENV: &str = "LPK_GUI_WEBDRIVER_HOLD_STARTUP";
+
+    /// The longest `startup` is held.
+    pub const HOLD_STARTUP_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Waits until `file` exists, or for [`HOLD_STARTUP_AT_MOST`]; returns at once without one.
+    pub fn hold_startup(file: Option<&OsStr>) {
+        let Some(file) = file.map(std::path::Path::new) else {
+            return;
+        };
+        let since = std::time::Instant::now();
+        while !file.exists() && since.elapsed() < HOLD_STARTUP_AT_MOST {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// The WebView2 runtime's variable of additional browser arguments, which the Edge WebDriver
     /// sets for the app it launches.
     pub const WEBVIEW2_ARGS_ENV: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
