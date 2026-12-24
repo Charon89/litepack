@@ -647,7 +647,8 @@ struct AddArgs {
     listable: bool,
     /// Recovery records as a percentage of the archived data, 0 (none, the default) to 20:
     /// Reed-Solomon frames interleaved with the data they protect; `lpk repair` rebuilds
-    /// damaged shards up to that share of each group.
+    /// damaged shards up to that share of each group. The index at the archive's end is not
+    /// covered.
     #[arg(long, value_name = "PERCENT", default_value_t = 0,
           value_parser = clap::value_parser!(u8).range(0..=i64::from(lpk_format::MAX_PERCENT)))]
     recovery: u8,

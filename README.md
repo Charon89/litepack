@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/logo.png" width="96" height="96" alt="">
+  <img src="book/src/images/logo.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">LitePack</h1>
@@ -25,8 +25,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp">
-    <img src="docs/images/app-light.webp" width="860" alt="LitePack with an archive of holiday photos and PDFs open: 8.3 MB packed into 6.3 MB, with a preview of one photo">
+    <source media="(prefers-color-scheme: dark)" srcset="book/src/images/app-dark.webp">
+    <img src="book/src/images/app-light.webp" width="860" alt="LitePack with an archive of holiday photos and PDFs open: 8.3 MB packed into 6.3 MB, with a preview of one photo">
   </picture>
 </p>
 
@@ -48,8 +48,8 @@ You can use it as a Windows app, from the Explorer right-click menu, or with the
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/size-dark.svg">
-    <img src="docs/images/size-light.svg" width="760" alt="Archive size as a percentage of the original. Photos and documents: LitePack Balanced 65.7%, LitePack Fast 71.1%, 7-Zip Ultra 76.8%, WinRAR Best solid 77.9%. Code, logs and backups: LitePack Balanced 29.9%, 7-Zip Ultra 31.1%, WinRAR Best solid 32.7%, LitePack Fast 38.2%.">
+    <source media="(prefers-color-scheme: dark)" srcset="book/src/images/size-dark.svg">
+    <img src="book/src/images/size-light.svg" width="760" alt="Archive size as a percentage of the original. Photos and documents: LitePack Balanced 65.7%, LitePack Fast 71.1%, 7-Zip Ultra 76.8%, WinRAR Best solid 77.9%. Code, logs and backups: LitePack Balanced 29.9%, 7-Zip Ultra 31.1%, WinRAR Best solid 32.7%, LitePack Fast 38.2%.">
   </picture>
 </p>
 

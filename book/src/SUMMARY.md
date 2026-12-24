@@ -1,6 +1,7 @@
 # Summary
 
-[Introduction](introduction.md)
+[LitePack](introduction.md)
+[Download](download.md)
 [About these docs](about.md)
 
 # User guide

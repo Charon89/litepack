@@ -879,6 +879,17 @@ impl Session {
         Ok(a.fork(w))
     }
 
+    /// `check` and `repair` without the password: the open did not read the index, and recovery
+    /// records do not cover it, so a damaged one is reported here, as the open with the
+    /// password reports it, instead of "no damage" for an archive that cannot be opened.
+    fn keyless_index(&self, a: &mut Archive<Window>) -> Result<(), Error> {
+        if a.is_keyless() {
+            a.check_index_frame()
+                .map_err(|e| Error::format(e, Some(&self.path)))?;
+        }
+        Ok(())
+    }
+
     fn listing(&self) -> Result<Arc<Listing>, Error> {
         let Kind::Foreign(f) = &self.kind else {
             return Err(Error::new(
@@ -1569,7 +1580,7 @@ impl Session {
     }
 
     /// Hash every recovery shard and count the damaged ones (`.lpk` only), polling `m` per
-    /// recovery frame.
+    /// recovery frame. A damaged index is an error, with the password or without it.
     pub fn check(&self, m: &Monitor) -> Result<RecoveryReport, Error> {
         if let Kind::Foreign(_) = &self.kind {
             return Err(unsupported_foreign("check", &self.path));
@@ -1577,6 +1588,7 @@ impl Session {
         let g = self.read_guard(&m.cancel)?;
         let m = &g.monitor(m);
         let mut a = self.fork()?;
+        self.keyless_index(&mut a)?;
         let mut pace = Pace::new(m);
         a.check_recovery_with(&mut |s| pace.step(s))
             .map_err(|e| Error::format(e, Some(&self.path)))?
@@ -1617,6 +1629,7 @@ impl Session {
         let g = self.read_guard(&m.cancel)?;
         let m = &g.monitor(m);
         let r = self.fork().and_then(|mut a| {
+            self.keyless_index(&mut a)?;
             let mut pace = Pace::new(m);
             a.repair_into(file, &mut |s| pace.step(s))
                 .map_err(fail)?

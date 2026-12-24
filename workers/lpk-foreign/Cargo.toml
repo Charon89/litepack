@@ -18,11 +18,15 @@ lpk-proto = { path = "../../crates/lpk-proto", version = "0.0.3" }
 # `zstd-sys`.
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "lzma", "xz", "ppmd", "aes-crypto", "legacy-zip"] }
 # 7z: AES-256, PPMd, Deflate, Brotli, LZ4 (LZMA, LZMA2, the BCJ filters and Delta are built in).
-# Its `bzip2` and `zstd` features pull C codecs and stay off (named gaps).
+# Its `bzip2` and `zstd` features stay off: `zstd` is C, and `bzip2`'s default backend, libbz2-rs-sys, is Rust under
+# the bzip2-1.0.6 licence, which is not on the allow-list. BZip2, zstd and Deflate64 blocks are decoded by the crates
+# below, through the hook of the patched copy (vendor/sevenz-rust2-0.23.0, D-189).
 sevenz-rust2 = { version = "0.23.0", default-features = false, features = ["aes256", "ppmd", "deflate", "brotli", "lz4"] }
 tar = { version = "0.4.46", default-features = false }
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 bzip2-rs = "0.1.2"
+# Deflate64 in 7z (already in the tree: `zip`'s own decoder for it).
+deflate64 = "0.1.12"
 lzma-rust2 = { version = "0.22.0", default-features = false, features = ["std", "xz", "lzip"] }
 ruzstd = "0.9.1"
 crc32fast = "1.5.2"

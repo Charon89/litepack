@@ -224,6 +224,34 @@ fn read_frame_at_impl<R: Read + Seek>(
     }
 }
 
+/// Read the index frame `trailer` points to, in an archive of `len` bytes, and check it against
+/// its own hash and the trailer's. The payload is as stored (sealed when the archive is), so
+/// this needs no key.
+fn read_index_frame<R: Read + Seek>(
+    reader: &mut R,
+    limits: &ReadLimits,
+    trailer: &Trailer,
+    len: u64,
+) -> Result<Frame, FormatError> {
+    let at = FrameLocation {
+        offset: trailer.index_offset,
+        len: trailer.index_len,
+        sequence: index_sequence(trailer.generation),
+    };
+    // The index ends exactly where its trailer starts.
+    if !at.fits_below(len - TRAILER_FRAME_LEN)
+        || at.offset.checked_add(at.len) != Some(len - TRAILER_FRAME_LEN)
+    {
+        return Err(FormatError::BadFrameLocation { what: "index" });
+    }
+    let raw = read_frame_at_impl(reader, limits, at, FrameKind::Index)?;
+    // The trailer's hash covers the payload as stored: the sealed bytes.
+    if blake3::hash(&raw.payload).as_bytes() != &trailer.index_hash {
+        return Err(FormatError::IndexHashMismatch);
+    }
+    Ok(raw)
+}
+
 /// Check a frame's `SEALED` flag against the archive's sealing rules.
 fn check_sealing(encrypted: bool, listable: bool, frame: &Frame) -> Result<(), FormatError> {
     let kind = frame.kind as u16;
@@ -553,22 +581,7 @@ impl<R: Read + Seek> Archive<R> {
                 gate: None,
             });
         }
-        let at = FrameLocation {
-            offset: trailer.index_offset,
-            len: trailer.index_len,
-            sequence: index_sequence(trailer.generation),
-        };
-        // The index ends exactly where its trailer starts.
-        if !at.fits_below(len - TRAILER_FRAME_LEN)
-            || at.offset.checked_add(at.len) != Some(len - TRAILER_FRAME_LEN)
-        {
-            return Err(FormatError::BadFrameLocation { what: "index" });
-        }
-        let raw = read_frame_at_impl(&mut reader, &limits, at, FrameKind::Index)?;
-        // The trailer's hash covers the payload as stored: the sealed bytes.
-        if blake3::hash(&raw.payload).as_bytes() != &trailer.index_hash {
-            return Err(FormatError::IndexHashMismatch);
-        }
+        let raw = read_index_frame(&mut reader, &limits, &trailer, len)?;
         let frame = unseal(
             sealer.as_ref(),
             encrypted,
@@ -636,6 +649,20 @@ impl<R: Read + Seek> Archive<R> {
     /// listable) the entry table are available.
     pub fn is_keyless(&self) -> bool {
         self.keyless
+    }
+
+    /// Check the index frame's bytes against its own hash and the trailer's, which needs no key.
+    /// An open with the index read has done this. A keyless open does not read the index, and
+    /// recovery frames do not cover it (spec section 13), so [`Archive::check_recovery`] and
+    /// [`Archive::repair_into`] alone say nothing about it: a tool that reports their result
+    /// for a keyless archive calls this first.
+    pub fn check_index_frame(&mut self) -> Result<(), FormatError> {
+        // The archive's own end, not the file's: another process may have appended since.
+        let len = [self.trailer.index_len, TRAILER_FRAME_LEN]
+            .iter()
+            .try_fold(self.trailer.index_offset, |end, n| end.checked_add(*n))
+            .ok_or(FormatError::BadFrameLocation { what: "index" })?;
+        read_index_frame(&mut self.reader, &self.limits, &self.trailer, len).map(|_| ())
     }
 
     /// Fail with `PasswordRequired` when the archive was opened keyless (no index).

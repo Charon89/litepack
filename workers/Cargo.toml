@@ -21,6 +21,11 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 
+# The patched copy of sevenz-rust2 0.23.0 (D-189): its hook takes our decoders for the coders it lacks; what
+# changed is in vendor/sevenz-rust2-0.23.0/LITEPACK-CHANGES.md. fuzz/ carries the same patch.
+[patch.crates-io]
+sevenz-rust2 = { path = "../vendor/sevenz-rust2-0.23.0" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

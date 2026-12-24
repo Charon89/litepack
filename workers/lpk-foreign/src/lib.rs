@@ -6,7 +6,8 @@
 //!   PPMd, the legacy methods, ZipCrypto and AES); bzip2 and zstd members read raw and decoded
 //!   by `bzip2-rs` and `ruzstd`. Backslashes in names are separators.
 //! * [`sevenz`]: 7z through `sevenz-rust2` (AES-256, PPMd, Deflate, Brotli, LZ4, LZMA/LZMA2
-//!   and the filters), at the start of the file or after a self-extractor's stub; a solid block
+//!   and the filters; BZip2, zstd and Deflate64 through [`stream`]'s decoders and `deflate64`),
+//!   at the start of the file or after a self-extractor's stub; a solid block
 //!   is decoded once for the members asked of it, in ascending order.
 //! * [`stream`]: tar, and the single compressed streams (gzip, bzip2, xz, zstd, lzip, `.lzma`),
 //!   each either a compressed tar or one compressed file — the worker decides by looking at the

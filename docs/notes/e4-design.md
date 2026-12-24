@@ -150,7 +150,7 @@ record, which finds SFX), gzip, bzip2, xz, zstd, lzip, `.Z`, `MSCF`, `CD001` at 
 | Formats ([7Z] 26.05, [RL]) | Route | Named gaps |
 |---|---|---|
 | ZIP, JAR | Rust | encrypted bzip2/zstd members; spanned `.z01` sets; WinZip JPEG, WavPack |
-| 7z | Rust | BZIP2, zstd, Deflate64, LZS, Lizard coders (`decoder.rs:206` [SZD]) |
+| 7z | Rust | LZS, Lizard and Swap2/Swap4 coders (BZIP2, zstd and Deflate64 read since D-189) |
 | TAR, GZ, BZ2, XZ, LZMA | Rust | |
 | RAR | libarchive (RAR 2.9–4.x, RAR5, volumes, SFX) | encrypted: main header fatal (`rar.c:998–1004`), data (`:1466`), RAR5 headers (`rar5.c:2408`) and data (`:4284`) [LAR4][LAR5]; solid RAR4 (`rar.c:1409–1433`); filters inside PPMd (`:2189–2191`); RAR 1.5/2.x (`unp_ver` never read, `:185`); RAR5 dictionaries above 64 MiB (`rar5.c:1851–1855`) |
 | ISO | libarchive (ISO 9660, Rock Ridge, Joliet [LAF]) | UDF, UDF-only images [LAT] |
@@ -159,8 +159,8 @@ record, which finds SFX), gzip, bzip2, xz, zstd, lzip, `.Z`, `MSCF`, `CD001` at 
 | XAR, ARJ, WIM, CHM, MSI, NSIS, IHEX; 7-Zip's disk images and file systems (APFS to VMDK) | | none built: libarchive 3.8.11 reads only XAR of these, needing an XML parser [LAT][LAX]; unRAR and 7-Zip handlers excluded (D-89 (a)) |
 
 Follow-up tasks: our own ZipCrypto and AES over the tree's RustCrypto crates, so encrypted bzip2/zstd members
-decrypt, then decode with `bzip2-rs`/`ruzstd`; a vendored patch (as D-66) adding BZIP2 and zstd to
-`sevenz-rust2`'s coder match (`decoder.rs:206`).
+decrypt, then decode with `bzip2-rs`/`ruzstd`. Done: a vendored patch (as D-66) through which the worker lends
+`sevenz-rust2` its BZIP2, zstd and Deflate64 decoders (D-189).
 
 ## 4. Crash containment and the hostile set (E4-5, E4-7)
 

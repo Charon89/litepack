@@ -76,6 +76,7 @@ nonblank() { grep -q '[^[:space:]]' <<<"$1"; }
 #     wrapper include of docs/spec/NAME.md (likewise cli/NAME.md and cli/NAME-N.md, see check (h));
 #     anything else (rustdoc_include, playground...) is a finding.
 #     Also exactly: ../../docs/LICENSING.md:published in licensing.md, ../../THIRD-PARTY-NOTICES in notices.md.
+#     A PNG or WebP picture directly in images/ (its signature is checked) need not be UTF-8; it is still matched.
 #   MODE f (DIR is docs/spec or docs/cli, or one file: docs/LICENSING.md, THIRD-PARTY-NOTICES):
 #     any `{{` + optional whitespace + `#`, escaped or not, is a finding.
 scan_directives() {
@@ -86,10 +87,14 @@ scan_directives() {
     open my $h, "<:raw", $p or do { print "$p:0: cannot be read: $!\n"; next };
     my $s; { local $/; $s = <$h>; } close $h;
     my $line = sub { my $o = shift; my $pre = substr($s, 0, $o); 1 + ($pre =~ tr/\n//) };
-    my $u = eval { decode("UTF-8", $s, FB_CROAK) };
-    if (!defined $u) { print "$p:0: not valid UTF-8\n"; next; }
-    $s = $u;
     (my $rel = $p) =~ s{^\Q$root\E/?}{};
+    my $u = eval { decode("UTF-8", $s, FB_CROAK) };
+    # A picture directly in images/ (E9-2), by its name and its first bytes, is not UTF-8, so mdBook can only copy it,
+    # never include it as text; its bytes are matched all the same.
+    my $picture = $mode eq "h" && $rel =~ m{^images/[A-Za-z0-9_-]+\.(?:png|webp)$}
+      && $s =~ /\A(?:\x89PNG\r\n\x1a\n|RIFF....WEBP)/s;
+    if (!defined $u && !$picture) { print "$p:0: not valid UTF-8\n"; next; }
+    $s = $u if defined $u;
     my @dir = split m{/}, $rel; pop @dir;
     if ($mode eq "f") {
       while ($s =~ /\{\{\s*\#/g) { print "$p:", $line->($-[0]), ": a directive inside the source file\n"; }
@@ -756,6 +761,18 @@ self_test() {
   expect_pass "an escaped directive in a page" check_sources "$t/w5"
   make_tree "$t/w6"; printf 'Text \377\376 bytes.\n' > "$t/w6/book/src/p.md"
   expect_fail h "a page that is not valid UTF-8" check_sources "$t/w6"
+  # E9-2: the pictures
+  make_tree "$t/p1"; mkdir -p "$t/p1/book/src/images"
+  printf '\211PNG\r\n\032\n\377\000\376' > "$t/p1/book/src/images/a.png"
+  printf 'RIFF\001\002\003\004WEBP\377\376' > "$t/p1/book/src/images/b.webp"
+  expect_pass "a PNG and a WebP picture in images/" check_sources "$t/p1"
+  make_tree "$t/p2"; mkdir -p "$t/p2/book/src/images"; printf 'Text \377\376\n' > "$t/p2/book/src/images/a.png"
+  expect_fail h "a .png without the PNG signature" check_sources "$t/p2"
+  make_tree "$t/p3"; mkdir -p "$t/p3/book/src/images"
+  printf '\211PNG\r\n\032\n\377{{#include ../../../docs/x.md}}' > "$t/p3/book/src/images/a.png"
+  expect_fail h "a directive inside a picture" check_sources "$t/p3"
+  make_tree "$t/p4"; printf '\211PNG\r\n\032\n\377' > "$t/p4/book/src/a.png"
+  expect_fail h "a picture outside images/" check_sources "$t/p4"
   # E9-4: the CLI pages
   make_tree "$t/ca"; printf 'copied text\n' >> "$t/ca/book/src/cli/tool.md"
   expect_fail a "a CLI wrapper with an extra line" check_sources "$t/ca"
