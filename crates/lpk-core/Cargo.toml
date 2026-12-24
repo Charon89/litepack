@@ -24,10 +24,10 @@ liblzma = { version = "0.4.8", features = ["static", "parallel"] }
 # The `bwt` decoder of revision 1.3 (safe Rust) and, with the `encode` feature, libsais's
 # forward transform for the Balanced tier's BWT stage (E2-15 task D; the one C library the
 # writer links for it). `lpk-format` and `lpk-decode` stay without it.
-lpk-codecs-bwt = { path = "../lpk-codecs-bwt", version = "0.0.3", default-features = false, features = ["encode"] }
-lpk-format = { path = "../lpk-format", version = "0.0.3" }
+lpk-codecs-bwt = { path = "../lpk-codecs-bwt", version = "0.0.4", default-features = false, features = ["encode"] }
+lpk-format = { path = "../lpk-format", version = "0.0.4" }
 # E4-2: the broker protocol (frames; no parser).
-lpk-proto = { path = "../lpk-proto", version = "0.0.3" }
+lpk-proto = { path = "../lpk-proto", version = "0.0.4" }
 # Pinned: deflate-reconstruct records carry this version's corrections (design section 2.2).
 preflate-rs = "=0.7.6"
 same-file = "1.0.6"
@@ -38,9 +38,9 @@ zstd = { version = "0.14.0", default-features = false }
 # The physical-memory query of the default memory budget (E2-20; the workspace's -sys crate,
 # which supports Windows and Linux only; elsewhere the budget falls back to the ceiling).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-lpk-procstat-sys = { path = "../lpk-procstat-sys", version = "0.0.3" }
+lpk-procstat-sys = { path = "../lpk-procstat-sys", version = "0.0.4" }
 # E4-2: the sandboxed launch of the foreign-format worker (the workspace's -sys crate).
-lpk-sandbox-sys = { path = "../lpk-sandbox-sys", version = "0.0.3" }
+lpk-sandbox-sys = { path = "../lpk-sandbox-sys", version = "0.0.4" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
@@ -48,21 +48,21 @@ libc = "0.2.189"
 # E6-6: the output tree's opens relative to verified directory handles (the -sys crate;
 # lpk-core itself stays free of unsafe). Linux keeps the path code.
 [target.'cfg(windows)'.dependencies]
-lpk-fs-sys = { path = "../lpk-fs-sys", version = "0.0.3" }
+lpk-fs-sys = { path = "../lpk-fs-sys", version = "0.0.4" }
 
 # The TOCTOU test's share-mode switch: test builds only, never a release build (D-99 (8)).
 [target.'cfg(windows)'.dev-dependencies]
-lpk-fs-sys = { path = "../lpk-fs-sys", version = "0.0.3", features = ["test-hooks"] }
+lpk-fs-sys = { path = "../lpk-fs-sys", version = "0.0.4", features = ["test-hooks"] }
 
 [dev-dependencies]
 blake3 = "1.8.7"
 # Crafted correction streams for the refusals of LITEPACK-CHANGES change 8 (LIC-2).
-lpk-codecs-vp8 = { path = "../lpk-codecs-vp8", version = "0.0.3" }
-lpk-check = { path = "../lpk-check", version = "0.0.3" }
+lpk-codecs-vp8 = { path = "../lpk-codecs-vp8", version = "0.0.4" }
+lpk-check = { path = "../lpk-check", version = "0.0.4" }
 # libsais's forward transform for the bwt vector, the 64 MiB round trip and the memory test.
-lpk-codecs-bwt = { path = "../lpk-codecs-bwt", version = "0.0.3", features = ["encode"] }
+lpk-codecs-bwt = { path = "../lpk-codecs-bwt", version = "0.0.4", features = ["encode"] }
 # Its counting allocator, for the deflate-reconstruct memory term test (the one crate allowed unsafe).
-lpk-procstat-sys = { path = "../lpk-procstat-sys", version = "0.0.3" }
+lpk-procstat-sys = { path = "../lpk-procstat-sys", version = "0.0.4" }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
 zstd = { version = "0.14.0", default-features = false, features = ["zdict_builder"] }
