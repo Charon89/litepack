@@ -169,6 +169,12 @@ async fn startup(host: State<'_, Host>) -> Result<StartupInfo, GuiError> {
     // R358: the page has loaded and asked for its start-up data: the test hook may press now.
     #[cfg(feature = "update-e2e")]
     lpk_gui::security::update_e2e::mark_page_ready();
+    #[cfg(feature = "webdriver")]
+    {
+        use lpk_gui::security::webdriver::{hold_startup, HOLD_STARTUP_ENV};
+        let file = std::env::var_os(HOLD_STARTUP_ENV);
+        let _ = tauri::async_runtime::spawn_blocking(move || hold_startup(file.as_deref())).await;
+    }
     Ok(StartupInfo {
         strings: strings::table(),
         activation: host.startup.clone(),

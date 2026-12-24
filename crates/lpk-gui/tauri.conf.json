@@ -1,7 +1,7 @@
 {
   "productName": "LitePack",
   "mainBinaryName": "lpk-gui",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "identifier": "org.litepack.gui",
   "build": {
     "frontendDist": "../../apps/gui"

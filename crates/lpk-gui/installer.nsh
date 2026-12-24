@@ -438,6 +438,9 @@ FunctionEnd
   ; not used: it also names MANUPRODUCTKEY, where the install folder is kept, so an update from 0.0.2 would not find
   ; a folder the user chose and would install a second copy.
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "Dmytro Andriushchenko"
+  ; `winget uninstall` and other package tools run this command. Without it they open the uninstaller's window and
+  ; wait for a click (0.0.3, run 51514455832; D-193).
+  WriteRegStr HKCU "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

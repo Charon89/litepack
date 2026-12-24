@@ -474,7 +474,11 @@ credential, no OIDC token and no cache. Every action is pinned by its 40-hex com
   host's settings hive log changed once while the installer added its shortcut (R413, run 50623496774), and the
   image's Firefox ran its default-browser agent during a job, writing under its own `Mozilla` folders and key (R414,
   run 50648227964; R406 had allowed only its background-task profiles). Explorer's usage record of the GUI keyed by
-  its AppUserModelID is allowed beside the one keyed by its path (R415, CI run 50648249637). Windows' device census,
+  its AppUserModelID is allowed beside the one keyed by its path (R415, CI run 50648249637). The account broker's
+  own settings hive changed once while the portable GUI started, 16 ms after a file of its token cache (R416, run
+  51268760929, `v0.0.3`). Microsoft Defender once registered itself with Windows' notification platform during the
+  portable job (R417, CI run 51498537172): its own key, and the platform's database log. It did so again in CI run
+  51508541650, with two last-run times of Windows' notification telemetry (R418). Windows' device census,
   which records its scheduled run under `CurrentVersion\Census`, is allowed on both runners (R407). The signing checks and the upgrade from a previous public release are part 2's.
 
 **The assets.** For version `<v>`: `LitePack_<v>_x64-setup.exe` and `LitePack_<v>_arm64-setup.exe` (the bundler's
@@ -766,12 +770,12 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
 
 **The procedure** (E8-8; one release):
 1. **Bump in a pull request:** `python -I scripts/e7-bump-version.py release <version>` (the workspace and `workers/`
-   versions, every own path requirement, `tauri.conf.json` and the NSIS overlay's `shell/<version>/`), then `cargo update
-   --workspace --offline` in the root and in `workers/`, and `python -I scripts/e7-preflight.py version`. A version is at
-   least a PATCH step; `-rc.N` for a pre-release; the first Store version is 1.0.0. NSIS keeps the numeric part only in its
-   version resource (`0.0.2-rc.1` and `0.0.2` both show `0.0.2.0`; `FileVersion`, `ProductVersion` and `DisplayVersion`
-   keep the full string, and upgrades compare with semver), so once the sparse package of E6-3 ships (a version registers
-   once), a release candidate uses up its PATCH.
+   versions, every own path requirement, `tauri.conf.json` and the NSIS overlay's `shell/<version>/`), then `cargo
+   update --workspace --offline` in the root, in `workers/` and in `fuzz/`, and `python -I scripts/e7-preflight.py
+   version`. A version is at least a PATCH step; `-rc.N` for a pre-release; the first Store version is 1.0.0. NSIS keeps
+   the numeric part only in its version resource (`0.0.2-rc.1` and `0.0.2` both show `0.0.2.0`; `FileVersion`,
+   `ProductVersion` and `DisplayVersion` keep the full string, and upgrades compare with semver), so once the sparse
+   package of E6-3 ships (a version registers once), a release candidate uses up its PATCH.
 2. **Merge with no skip marker:** the commit you will tag must not carry `[skip ci]` (or another skip marker) in its
    message: GitHub's documentation says a skip marker in the commit message of a push suppresses the workflows that
    `on: push` would start, and a tag push's head commit is the tagged commit (not tested here). Tag the merge commit, not
@@ -804,10 +808,11 @@ method. GitHub never marks a draft or a pre-release as the latest release; the o
 10. **After a final version is public** (E7-9, D-192): `python -I scripts/after-release.py <version>` reads the public
    release and writes its record (`packaging/release.json`), winget's three manifests (`packaging/winget/`) and the
    download page's links (`book/src/download.md`); then `winget validate --manifest packaging/winget`, and commit the
-   five files. Until then the download page offers the
-   previous version, whose links keep working. **Sending the manifests to winget is the owner's step:** a pull request to
-   `microsoft/winget-pkgs` that adds the three files, unchanged, as
-   `manifests/d/DmytroAndriushchenko/LitePack/<version>/`. Never send one for a pre-release or a draft.
+   five files. Until then the download page offers the previous version, whose links keep working. **Sending the
+   manifests to winget is the owner's step:** a pull request to `microsoft/winget-pkgs` that adds the three files,
+   unchanged, as `manifests/d/DmytroAndriushchenko/LitePack/<version>/` (0.0.3's: microsoft/winget-pkgs#515955, D-193).
+   Try `winget install --manifest` on a clean machine first; their template names the schema version it wants. Never
+   send one for a pre-release or a draft.
 
 **A failed tag run.** A version is spent once `sign` has uploaded anything. A run that stopped before that (a `preflight`
 failure, a rejected or late approval, `sign` failing before its first upload, as the `leaf` check does) has spent nothing:

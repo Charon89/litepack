@@ -11,21 +11,21 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-lpk-format = { version = "0.0.3", path = "../crates/lpk-format" }
-lpk-core = { version = "0.0.3", path = "../crates/lpk-core" }
+lpk-format = { version = "0.0.4", path = "../crates/lpk-format" }
+lpk-core = { version = "0.0.4", path = "../crates/lpk-core" }
 # The hash `png_filter_decode` gives a well-formed record.
 blake3 = "1.8.7"
 # The forward transform (libsais) for `bwt_roundtrip`; the inverse and the layout for both bwt targets.
-lpk-codecs-bwt = { version = "0.0.3", path = "../crates/lpk-codecs-bwt", features = ["encode"] }
+lpk-codecs-bwt = { version = "0.0.4", path = "../crates/lpk-codecs-bwt", features = ["encode"] }
 # Its counting allocator: `bwt_decode` asserts nothing is allocated past the bound and the term.
-lpk-procstat-sys = { version = "0.0.3", path = "../crates/lpk-procstat-sys" }
+lpk-procstat-sys = { version = "0.0.4", path = "../crates/lpk-procstat-sys" }
 preflate-rs = "=0.7.6"
 # The pure-Rust foreign readers of the sandboxed worker (E4-3), for the foreign_* targets; they read
 # a file handle, so each input goes through a temporary file.
-lpk-foreign = { version = "0.0.3", path = "../workers/lpk-foreign" }
-lpk-proto = { version = "0.0.3", path = "../crates/lpk-proto" }
+lpk-foreign = { version = "0.0.4", path = "../workers/lpk-foreign" }
+lpk-proto = { version = "0.0.4", path = "../crates/lpk-proto" }
 # The libarchive reader of the sandboxed libarchive worker (E4-4), for `foreign_libarchive`.
-lpk-worker-libarchive = { version = "0.0.3", path = "../crates/lpk-worker-libarchive" }
+lpk-worker-libarchive = { version = "0.0.4", path = "../crates/lpk-worker-libarchive" }
 tempfile = "3.27.0"
 
 # An empty table detaches this crate from the root workspace.

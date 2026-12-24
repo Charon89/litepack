@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: DmytroAndriushchenko.LitePack
 PackageVersion: 0.0.3
@@ -22,4 +22,4 @@ Installers:
   InstallerUrl: https://github.com/Charon89/litepack/releases/download/v0.0.3/LitePack_0.0.3_arm64-setup.exe
   InstallerSha256: 1B89036E5E5DBCF477E969D4F0AF408E5E58FB74B6603FD572474637F3BDA73E
 ManifestType: installer
-ManifestVersion: 1.12.0
+ManifestVersion: 1.28.0

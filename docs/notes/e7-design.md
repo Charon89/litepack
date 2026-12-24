@@ -391,7 +391,7 @@ with the repository's. LIC-2's check already fails when `Cargo.lock` changes wit
 ## 8. winget and the Microsoft Store (E7-9)
 
 **winget first** [WG-SUB][WG-MAN]. After publishing, a workflow writes the version, default-locale and installer
-manifests (schema 1.12.0) from the release: `PackageIdentifier` `<Publisher>.<Product>` (pending), `InstallerType:
+manifests (schema 1.12.0; 1.28.0 since D-193) from the release: `PackageIdentifier` `<Publisher>.<Product>` (pending), `InstallerType:
 nullsoft`, `Scope: user`, the x64 and ARM64 installers with their SHA-256, `UpgradeBehavior: install`, `Publisher` and
 `PackageName` matching ARP, `License: Apache-2.0 OR MIT`, `PrivacyUrl` from E9-7, `ReleaseNotesUrl`; `winget validate`
 runs where the runner has winget, else on the owner's machine. GitHub release URLs are what Microsoft's own manifest

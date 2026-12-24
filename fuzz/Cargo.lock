@@ -924,18 +924,18 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lpk-codecs-bwt"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libsais",
 ]
 
 [[package]]
 name = "lpk-codecs-vp8"
-version = "0.0.3"
+version = "0.0.4"
 
 [[package]]
 name = "lpk-core"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "fastcdc",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-foreign"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bzip2-rs",
  "crc32fast",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-format"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1011,14 +1011,14 @@ dependencies = [
 
 [[package]]
 name = "lpk-fs-sys"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "lpk-libarchive-sys"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "cc",
  "liblzma-sys",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-procstat-sys"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libc",
  "windows",
@@ -1036,14 +1036,14 @@ dependencies = [
 
 [[package]]
 name = "lpk-proto"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "lpk-sandbox-sys"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libc",
  "windows",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "lpk-worker-libarchive"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "lpk-libarchive-sys",
  "lpk-proto",

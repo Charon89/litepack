@@ -16,7 +16,7 @@ publish = false
 fantoccini = { version = "=0.22.1", default-features = false }
 # E5-3's DOM bound: E3-1's million-entry archive, written through lpk-api's test helpers (a
 # million files through `lpk a` would take far longer).
-lpk-api = { path = "../lpk-api", version = "0.0.3", features = ["test-support"] }
+lpk-api = { path = "../lpk-api", version = "0.0.4", features = ["test-support"] }
 hyper-util ={ version = "0.1.19", features = ["client-legacy", "http1", "tokio"] }
 serde_json = "1.0.151"
 tempfile = "3.27.0"

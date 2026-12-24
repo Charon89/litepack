@@ -41,6 +41,10 @@ def installed(inst, version):
     expect("Uninstall\\LitePack DisplayVersion", v, v is not None and v[0] == version)
     pub = read(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitePack", "Publisher")
     expect("Uninstall\\LitePack Publisher", pub, pub is not None and pub[0] == "Dmytro Andriushchenko")
+    plain = read(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitePack", "UninstallString")
+    quiet = read(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LitePack", "QuietUninstallString")
+    expect("Uninstall\\LitePack QuietUninstallString", quiet,
+           plain is not None and quiet is not None and quiet[0] == plain[0] + " /S")
     # Tauri's own record of the install folder, which the next version's installer reads (its key names the default
     # publisher; a changed `publisher` setting would move it and lose a folder the user chose).
     kept = read(r"Software\litepack\LitePack", "")

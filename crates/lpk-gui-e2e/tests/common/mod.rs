@@ -119,6 +119,11 @@ pub(crate) fn gui_says(work: &Path) -> String {
 }
 
 pub(crate) fn start_driver(work: &Path, port: u16) -> Driver {
+    start_driver_with(work, port, &[])
+}
+
+/// [`start_driver`] with more environment variables for the GUI (it inherits the driver's).
+pub(crate) fn start_driver_with(work: &Path, port: u16, env: &[(&str, &Path)]) -> Driver {
     // A kept scratch folder holds the previous run's word.
     let _ = std::fs::remove_file(webdriver_log(work));
     let local = work.join("local");
@@ -138,6 +143,7 @@ pub(crate) fn start_driver(work: &Path, port: u16) -> Driver {
         .env("LPK_GUI_WEBDRIVER", "1")
         .env("LPK_GUI_WEBDRIVER_LOG", webdriver_log(work))
         .env_remove("LPK_GUI_SMOKE_REPORT")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .spawn()
         .expect("start the Edge WebDriver");
@@ -160,6 +166,18 @@ pub(crate) async fn connect_with(
 
 /// [`connect`] with these command-line arguments (none: the empty window).
 pub(crate) async fn connect_args(
+    driver: &mut Driver,
+    work: &Path,
+    args: Vec<String>,
+    port: u16,
+) -> Client {
+    let c = connect_early(driver, work, args, port).await;
+    wait_until_wired(&c).await;
+    c
+}
+
+/// [`connect_args`] without the wait for the page's listeners.
+pub(crate) async fn connect_early(
     driver: &mut Driver,
     work: &Path,
     args: Vec<String>,
@@ -192,10 +210,7 @@ pub(crate) async fn connect_args(
             .connect(&url)
             .await
         {
-            Ok(c) => {
-                wait_until_wired(&c).await;
-                return c;
-            }
+            Ok(c) => return c,
             // Only an unreachable driver is waited for; a refused session fails at once.
             Err(
                 e @ (NewSessionError::Failed(_)
@@ -214,8 +229,8 @@ pub(crate) async fn connect_args(
 }
 
 /// Waits until the page answers its buttons. `main` in `apps/gui/main.js` gives the gear its tooltip and adds the
-/// buttons' listeners in one step, once Rust has answered its first two calls; a key pressed before that is lost, as
-/// on a cold first start in CI on 2026-12-24.
+/// buttons' listeners in one step, once Rust has answered its first two calls. The page holds only the last press
+/// before that (`tests/early_press.rs`), so a test that presses more waits here.
 async fn wait_until_wired(c: &Client) {
     let deadline = Instant::now() + ROWS_WITHIN;
     while c.find(Locator::Css("#settings-open[title]")).await.is_err() {

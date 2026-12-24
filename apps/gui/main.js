@@ -752,30 +752,7 @@ function wireSettingsDialog() {
   });
 }
 
-function wireControls() {
-  $("action-extract").disabled = true;
-  $("action-extract").addEventListener("click", () => extractor.openDialog().catch(showError));
-  updateMaintenance();
-  $("action-test").addEventListener("click", () => maintainer.testDialog().catch(showError));
-  $("action-check").addEventListener("click", () => maintainer.checkDialog().catch(showError));
-  $("action-history").addEventListener("click", () => maintainer.historyDialog().catch(showError));
-  $("action-update").addEventListener("click", () => maintainer.updateDialog().catch(showError));
-  // Back from a generation's view to the latest one.
-  $("banner-latest").addEventListener("click", () => {
-    const previous = session;
-    core
-      .invoke("history_browse", { session: previous, generation: current.latest, op: nextOp++ })
-      .then(async (opened) => {
-        await core.invoke("close_archive", { session: previous }).catch(() => {});
-        await showOpened(opened);
-      })
-      .catch((e) => {
-        // A cancelled password prompt is the user's answer, not a failure.
-        if (!(e && e.class === "Cancelled")) {
-          showError(e);
-        }
-      });
-  });
+function wireCommandKeys() {
   // The command keys: each button with aria-keyshortcuts (Alt+P belongs to the preview pane);
   // a disabled command, an open dialog or a running picker takes none.
   document.addEventListener("keydown", (e) => {
@@ -808,6 +785,32 @@ function wireControls() {
         return;
       }
     }
+  });
+}
+
+function wireControls() {
+  $("action-extract").disabled = true;
+  $("action-extract").addEventListener("click", () => extractor.openDialog().catch(showError));
+  updateMaintenance();
+  $("action-test").addEventListener("click", () => maintainer.testDialog().catch(showError));
+  $("action-check").addEventListener("click", () => maintainer.checkDialog().catch(showError));
+  $("action-history").addEventListener("click", () => maintainer.historyDialog().catch(showError));
+  $("action-update").addEventListener("click", () => maintainer.updateDialog().catch(showError));
+  // Back from a generation's view to the latest one.
+  $("banner-latest").addEventListener("click", () => {
+    const previous = session;
+    core
+      .invoke("history_browse", { session: previous, generation: current.latest, op: nextOp++ })
+      .then(async (opened) => {
+        await core.invoke("close_archive", { session: previous }).catch(() => {});
+        await showOpened(opened);
+      })
+      .catch((e) => {
+        // A cancelled password prompt is the user's answer, not a failure.
+        if (!(e && e.class === "Cancelled")) {
+          showError(e);
+        }
+      });
   });
   wireSettingsDialog();
   // The About box, opened from the settings dialog (after it, so that the settings dialog's close
@@ -864,6 +867,26 @@ function wireControls() {
   $("glob").addEventListener("change", refilter);
 }
 
+// The window and its buttons are on screen before Rust has answered `startup`, which the listeners wait for (their
+// dialogs need the strings). A button pressed in that moment is held, the last one only, and pressed again once the
+// listeners are in. The command keys press their buttons, so they are held too. `data-lpk-held` on <html> names the
+// button for the WebDriver harness.
+let heldPress = null;
+
+function holdPress(e) {
+  heldPress = e.target.closest("button") ?? heldPress;
+  flags.lpkHeld = heldPress?.id ?? "";
+}
+
+// The listeners are in, or cannot come: from here on a press reaches its button directly.
+function takeHeldPress() {
+  document.removeEventListener("click", holdPress, true);
+  delete flags.lpkHeld;
+  const button = heldPress;
+  heldPress = null;
+  return button;
+}
+
 async function main() {
   const startup = await core.invoke("startup");
   strings = startup.strings;
@@ -880,6 +903,11 @@ async function main() {
     showNotices([{ kind: "settings", error: startup.settings_warning }]);
   }
   wireSettings(startup.updater);
+  const press = takeHeldPress();
+  // A verb from Explorer opens its own dialog: no second one under it.
+  if (!startup.activation || startup.activation.handler === "open") {
+    press?.click();
+  }
   await wireShell();
   // A command line that did not parse is shown, and the window still takes later verbs.
   if (startup.error) {
@@ -909,4 +937,9 @@ async function main() {
   await core.invoke("subscribe", { channel });
 }
 
-main().catch(showError);
+document.addEventListener("click", holdPress, true);
+wireCommandKeys();
+main().catch((e) => {
+  takeHeldPress();
+  showError(e);
+});
